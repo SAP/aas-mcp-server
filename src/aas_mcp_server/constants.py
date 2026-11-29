@@ -149,6 +149,9 @@ OAUTH_SCOPE_OPENID = "openid"
 # Server Configuration
 # ============================================================================
 SERVER_NAME_FORMAT = "AAS MCP Server ({component_name})"
+# Bind address of the HTTP transports (MCP_HOST / MCP_PORT)
+DEFAULT_MCP_HOST = "127.0.0.1"
+DEFAULT_MCP_PORT = 8000
 DEFAULT_HTTP_TIMEOUT = 30  # seconds
 DEFAULT_RATE_LIMIT_PER_MINUTE = 60
 DEFAULT_VALIDATE_OUTPUT = True

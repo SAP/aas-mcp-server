@@ -64,6 +64,8 @@ from .tracing import configure_tracing
 from .constants import (
     DEFAULT_AUDIT_LOG_ENABLED,
     DEFAULT_LOG_LEVEL,
+    DEFAULT_MCP_HOST,
+    DEFAULT_MCP_PORT,
     DEFAULT_RATE_LIMIT_PER_MINUTE,
     DEFAULT_READY_CHECK_PATH,
     DEFAULT_READY_CHECK_TIMEOUT,
@@ -401,8 +403,8 @@ def build_mcp_server(
     enable_writes: bool,
     log_level: str = DEFAULT_LOG_LEVEL,
     transport: str = "stdio",
-    host: str = "127.0.0.1",
-    port: int = 8000,
+    host: str = DEFAULT_MCP_HOST,
+    port: int = DEFAULT_MCP_PORT,
 ) -> FastMCP:
     """
     Build and configure an MCP server for AAS components.

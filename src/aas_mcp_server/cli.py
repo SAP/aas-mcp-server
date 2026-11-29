@@ -26,7 +26,13 @@ import urllib.request
 from .config import load_config, ConfigError
 from .server import build_mcp_server
 from .logging import configure_logging, uvicorn_log_config
-from .constants import DEFAULT_HEALTHCHECK_TIMEOUT, HEALTH_PATH, READY_PATH
+from .constants import (
+    DEFAULT_HEALTHCHECK_TIMEOUT,
+    DEFAULT_MCP_HOST,
+    DEFAULT_MCP_PORT,
+    HEALTH_PATH,
+    READY_PATH,
+)
 
 
 # Environment variables
@@ -40,8 +46,6 @@ ENV_VAR_MCP_PORT = "MCP_PORT"
 # Default values
 DEFAULT_TRANSPORT = "stdio"
 DEFAULT_LOG_LEVEL = "INFO"
-DEFAULT_HOST = "127.0.0.1"
-DEFAULT_PORT = "8000"
 ENABLE_WRITES_TRUE_VALUE = "1"
 
 # CLI program info
@@ -90,15 +94,15 @@ def run_healthcheck(argv: list[str]) -> int:
     )
     parser.add_argument(
         "--host",
-        default=os.getenv(ENV_VAR_MCP_HOST, DEFAULT_HOST),
-        help=f"Server host (default: MCP_HOST or {DEFAULT_HOST}; "
+        default=os.getenv(ENV_VAR_MCP_HOST, DEFAULT_MCP_HOST),
+        help=f"Server host (default: MCP_HOST or {DEFAULT_MCP_HOST}; "
         "a wildcard address is checked on loopback)",
     )
     parser.add_argument(
         "--port",
         type=int,
-        default=int(os.getenv(ENV_VAR_MCP_PORT, DEFAULT_PORT)),
-        help=f"Server port (default: MCP_PORT or {DEFAULT_PORT})",
+        default=int(os.getenv(ENV_VAR_MCP_PORT, str(DEFAULT_MCP_PORT))),
+        help=f"Server port (default: MCP_PORT or {DEFAULT_MCP_PORT})",
     )
     parser.add_argument(
         "--timeout",
@@ -182,15 +186,15 @@ def main() -> None:
 
     parser.add_argument(
         "--host",
-        default=os.getenv(ENV_VAR_MCP_HOST, DEFAULT_HOST),
-        help=f"Host to bind HTTP/SSE server to (default: {DEFAULT_HOST})",
+        default=os.getenv(ENV_VAR_MCP_HOST, DEFAULT_MCP_HOST),
+        help=f"Host to bind HTTP/SSE server to (default: {DEFAULT_MCP_HOST})",
     )
 
     parser.add_argument(
         "--port",
         type=int,
-        default=int(os.getenv(ENV_VAR_MCP_PORT, DEFAULT_PORT)),
-        help=f"Port to bind HTTP/SSE server to (default: {DEFAULT_PORT})",
+        default=int(os.getenv(ENV_VAR_MCP_PORT, str(DEFAULT_MCP_PORT))),
+        help=f"Port to bind HTTP/SSE server to (default: {DEFAULT_MCP_PORT})",
     )
 
     parser.add_argument(
