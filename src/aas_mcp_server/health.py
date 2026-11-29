@@ -36,8 +36,8 @@ logger = logging.getLogger(__name__)
 STATUS_OK = "ok"
 STATUS_UNAVAILABLE = "unavailable"
 _NO_STORE = {"Cache-Control": "no-store"}
-# The answers AAS Part 2 defines for GET /description (GetSelfDescription):
-# 200, or 401/403 from a backend that wants a token, since the probe sends
+# Every AAS API service defines a 200 answer for GET /description (Part 2);
+# 401 and 403 come from a backend that wants a token, since the probe sends
 # none. Anything else is not ready: a 404 (wrong AAS_BASE_URL, or a backend
 # without the check path), a redirect, another 4xx or a 5xx.
 _READY_STATUSES = frozenset({200, 401, 403})

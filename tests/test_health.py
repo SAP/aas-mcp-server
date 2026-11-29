@@ -244,8 +244,8 @@ class TestBackendReadinessCheck:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("status", [200, 401, 403])
     async def test_spec_answer_is_ready(self, status):
-        """200, 401 and 403 are the answers AAS Part 2 defines for
-        GET /description; the probe has no token, so 401/403 count."""
+        """Every AAS service answers GET /description with 200; the probe
+        has no token, so a backend that wants one answers 401 or 403."""
         assert await make_check(RecordingBackend(status)).is_ready() is True
 
     @pytest.mark.asyncio
