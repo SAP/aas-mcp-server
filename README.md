@@ -466,17 +466,19 @@ With the `http`, `sse` and `streamable-http` transports the server answers two p
 | Endpoint | Answers | Use as |
 |----------|---------|--------|
 | `GET /health` | `200 {"status":"ok"}` as soon as the server accepts connections. The port only opens once the spec is loaded and the tools are registered. | Liveness and startup probe |
-| `GET /ready` | `200 {"status":"ok"}` when the AAS backend is reachable, otherwise `503 {"status":"unavailable"}`. | Readiness probe, `depends_on: condition: service_healthy` |
+| `GET /ready` | `200 {"status":"ok"}` when the AAS backend answers the readiness check, otherwise `503 {"status":"unavailable"}`. | Readiness probe, `depends_on: condition: service_healthy` |
 
 Keep the two apart: `/health` does not depend on the backend, so a backend outage takes the server out of rotation via `/ready` without getting the container restarted.
 
 The endpoints sit outside the MCP layer. A probe opens no MCP session and creates no audit events, metrics or traces, and the rate limit does not apply. They need no token when OAuth is enabled, since probes carry none, and they return only the status, nothing about the configuration or the backend.
 
-**Backend check.** For `/ready` the server sends `GET <AAS_BASE_URL><AAS_READY_CHECK_PATH>` to the backend. Any answer below 500 counts as reachable, including 401, 403 and 404: the check sends no Authorization header (only the static `AAS_HTTP_HEADERS`), and not every backend serves `/description`. A 5xx answer, a timeout or a connection error makes the server unready. The result is cached for 5 seconds, so frequent probes reach the backend at most once in that time. The server logs a warning when the backend becomes unreachable and an info line when it is back, not on every probe.
+**Backend check.** For `/ready` the server sends `GET <AAS_BASE_URL><AAS_READY_CHECK_PATH>` to the backend. By default that is `GET /description`, which every AAS API service defines (Part 2). The server is ready when the backend answers `200`, `401` or `403`, the answers the spec defines for it: the check sends no Authorization header (only the static `AAS_HTTP_HEADERS`), so a backend that wants a token answers 401 or 403. Any other answer makes the server unready, as do a timeout and a connection error. A 404 usually means a wrong `AAS_BASE_URL`. The result is cached for 5 seconds, so frequent probes reach the backend at most once in that time. The server logs a warning when the backend stops being ready and an info line when it is back, not on every probe.
+
+A backend that doesn't serve `/description`, such as SAP BNAC, needs `AAS_READY_CHECK_PATH` set to a path it does serve, e.g. `/shells?limit=1` for an AAS repository or `/submodels?limit=1` for a submodel repository.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `AAS_READY_CHECK_PATH` | `/description` | Backend path for the readiness check, relative to `AAS_BASE_URL`. Must start with `/`. |
+| `AAS_READY_CHECK_PATH` | `/description` | Backend path for the readiness check, relative to `AAS_BASE_URL`. Must start with `/` and may include a query string. |
 | `AAS_READY_CHECK_TIMEOUT` | `2` | Seconds to wait for the backend. Keep it below the probe's own timeout. |
 
 **Logs.** Probes don't show up in the logs: their uvicorn access log lines and the backend request of `/ready` are dropped. With `LOG_LEVEL=DEBUG` they are kept, to check that a probe reaches the server.
@@ -506,7 +508,7 @@ services:
       retries: 3
 ```
 
-With this, `docker compose up --wait` and `depends_on: { aas-repo-mcp: { condition: service_healthy } }` wait until the server is ready to use. Use `healthcheck` without `--ready` if the container should count as healthy while the backend is down.
+With this, `docker compose up --wait` and `depends_on: { aas-repo-mcp: { condition: service_healthy } }` wait until the server is ready to use. Docker Compose only reports an unhealthy container and never restarts it, but Docker Swarm and tools such as autoheal do. There, use `healthcheck` without `--ready`, or a backend outage restarts the server.
 
 The image itself defines no `HEALTHCHECK`, because its default transport is stdio.
 

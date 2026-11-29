@@ -242,15 +242,19 @@ def filter_count(logger_name: str, filter_type: type) -> int:
 
 class TestBackendReadinessCheck:
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("status", [200, 204, 301, 401, 403, 404, 429])
-    async def test_answer_below_500_is_ready(self, status):
-        """Any answer below 500 means reachable: the probe has no token, and
-        not every backend serves /description."""
+    @pytest.mark.parametrize("status", [200, 401, 403])
+    async def test_spec_answer_is_ready(self, status):
+        """200, 401 and 403 are the answers AAS Part 2 defines for
+        GET /description; the probe has no token, so 401/403 count."""
         assert await make_check(RecordingBackend(status)).is_ready() is True
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("status", [500, 502, 503, 504])
-    async def test_server_error_is_not_ready(self, status):
+    @pytest.mark.parametrize(
+        "status", [204, 301, 302, 400, 404, 405, 429, 500, 502, 503, 504]
+    )
+    async def test_other_answer_is_not_ready(self, status):
+        """A 404 means a wrong AAS_BASE_URL or a backend without the check
+        path; redirects, other 4xx and 5xx aren't ready either."""
         assert await make_check(RecordingBackend(status)).is_ready() is False
 
     @pytest.mark.asyncio
@@ -267,6 +271,21 @@ class TestBackendReadinessCheck:
         await make_check(backend, base_url=f"{BACKEND_URL}/api/v3.0").is_ready()
         assert backend.requests[0].method == "GET"
         assert backend.requests[0].url.path == "/api/v3.0/description"
+
+    @pytest.mark.asyncio
+    async def test_check_path_keeps_query_string(self):
+        """A backend without /description (SAP BNAC) is checked on e.g.
+        /shells?limit=1, as the README suggests."""
+        backend = RecordingBackend()
+        client = build_probe_client(
+            BACKEND_URL, timeout=1.0, transport=httpx2.MockTransport(backend)
+        )
+        check = BackendReadinessCheck(
+            client, validate_ready_check_path("/shells?limit=1"), clock=FakeClock()
+        )
+        assert await check.is_ready() is True
+        assert backend.requests[0].url.path == "/shells"
+        assert backend.requests[0].url.params["limit"] == "1"
 
     @pytest.mark.asyncio
     async def test_sends_no_authorization_but_static_headers(self, monkeypatch):

@@ -7,6 +7,8 @@ Shared constants for AAS MCP Server.
 This module contains all constant values used across the codebase to avoid duplication.
 """
 
+from types import MappingProxyType
+
 # ============================================================================
 # OpenAPI Spec Structure Keys
 # ============================================================================
@@ -72,6 +74,8 @@ ENV_CONFIG_PATH = "CONFIG_PATH"
 ENV_LOG_LEVEL = "LOG_LEVEL"
 ENV_LOG_FORMAT = "LOG_FORMAT"
 ENV_MCP_TRANSPORT = "MCP_TRANSPORT"
+ENV_MCP_HOST = "MCP_HOST"
+ENV_MCP_PORT = "MCP_PORT"
 ENV_AAS_BASE_URL = "AAS_BASE_URL"
 ENV_AAS_HTTP_TIMEOUT = "AAS_HTTP_TIMEOUT"
 ENV_AAS_HTTP_HEADERS = "AAS_HTTP_HEADERS"
@@ -162,7 +166,9 @@ SECONDS_PER_MINUTE = 60
 LOCALHOST_ADDRESSES = frozenset({"127.0.0.1", "::1", "localhost"})
 # Wildcard bind addresses — not client-reachable and must not be advertised
 # in OAuth resource metadata without an explicit OAUTH_SERVER_BASE_URL override.
-WILDCARD_BIND_ADDRESSES = frozenset({"0.0.0.0", "::"})
+# Each maps to the loopback address a local client (the healthcheck) uses instead.
+WILDCARD_LOOPBACK_ADDRESSES = MappingProxyType({"0.0.0.0": "127.0.0.1", "::": "::1"})
+WILDCARD_BIND_ADDRESSES = frozenset(WILDCARD_LOOPBACK_ADDRESSES)
 
 # ============================================================================
 # Health endpoints (HTTP transports only, see health.py)
@@ -171,8 +177,8 @@ HEALTH_PATH = "/health"
 READY_PATH = "/ready"
 HEALTH_PROBE_PATHS = frozenset({HEALTH_PATH, READY_PATH})
 # Backend path the readiness check requests. Every AAS API service defines
-# GET /description (Part 2); a backend without it still counts as reachable,
-# because any answer below 500 does.
+# GET /description (Part 2); for a backend that doesn't serve it, such as
+# SAP BNAC, AAS_READY_CHECK_PATH names another path (see health.py).
 DEFAULT_READY_CHECK_PATH = "/description"
 DEFAULT_READY_CHECK_TIMEOUT = 2.0  # seconds, keep below the probe's own timeout
 # One backend request per this many seconds at most, however often probes come.

@@ -30,8 +30,11 @@ from .constants import (
     DEFAULT_HEALTHCHECK_TIMEOUT,
     DEFAULT_MCP_HOST,
     DEFAULT_MCP_PORT,
+    ENV_MCP_HOST,
+    ENV_MCP_PORT,
     HEALTH_PATH,
     READY_PATH,
+    WILDCARD_LOOPBACK_ADDRESSES,
 )
 
 
@@ -40,8 +43,6 @@ ENV_VAR_MCP_TRANSPORT = "MCP_TRANSPORT"
 ENV_VAR_AAS_MCP_ENABLE_WRITES = "AAS_MCP_ENABLE_WRITES"
 ENV_VAR_LOG_LEVEL = "LOG_LEVEL"
 ENV_VAR_AAS_BASE_URL = "AAS_BASE_URL"
-ENV_VAR_MCP_HOST = "MCP_HOST"
-ENV_VAR_MCP_PORT = "MCP_PORT"
 
 # Default values
 DEFAULT_TRANSPORT = "stdio"
@@ -67,14 +68,10 @@ Docker healthcheck for the http, sse and streamable-http transports; a server
 on stdio has no endpoint to check.
 """
 
-# Loopback address to probe for each of WILDCARD_BIND_ADDRESSES
-# (a test keeps the two in sync)
-_WILDCARD_PROBE_HOSTS = {"0.0.0.0": "127.0.0.1", "::": "::1"}
-
 
 def healthcheck_url(host: str, port: int, path: str) -> str:
     """URL of a health endpoint; a wildcard bind address becomes loopback."""
-    host = _WILDCARD_PROBE_HOSTS.get(host, host)
+    host = WILDCARD_LOOPBACK_ADDRESSES.get(host, host)
     if ":" in host:
         host = f"[{host}]"
     return f"http://{host}:{port}{path}"
@@ -90,18 +87,20 @@ def run_healthcheck(argv: list[str]) -> int:
     parser.add_argument(
         "--ready",
         action="store_true",
-        help=f"Check {READY_PATH} (AAS backend reachable) instead of {HEALTH_PATH}",
+        help=f"Check {READY_PATH} (AAS backend ready) instead of {HEALTH_PATH}",
     )
     parser.add_argument(
         "--host",
-        default=os.getenv(ENV_VAR_MCP_HOST, DEFAULT_MCP_HOST),
+        default=os.getenv(ENV_MCP_HOST, DEFAULT_MCP_HOST),
         help=f"Server host (default: MCP_HOST or {DEFAULT_MCP_HOST}; "
         "a wildcard address is checked on loopback)",
     )
+    # A string default goes through type=int as well, so an invalid MCP_PORT
+    # is a usage error instead of a traceback.
     parser.add_argument(
         "--port",
         type=int,
-        default=int(os.getenv(ENV_VAR_MCP_PORT, str(DEFAULT_MCP_PORT))),
+        default=os.getenv(ENV_MCP_PORT, str(DEFAULT_MCP_PORT)),
         help=f"Server port (default: MCP_PORT or {DEFAULT_MCP_PORT})",
     )
     parser.add_argument(
@@ -110,7 +109,12 @@ def run_healthcheck(argv: list[str]) -> int:
         default=DEFAULT_HEALTHCHECK_TIMEOUT,
         help=f"Seconds to wait for the answer (default: {DEFAULT_HEALTHCHECK_TIMEOUT:g})",
     )
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        # argparse exits 2 on a usage error, but Docker reserves exit code 2
+        # for health commands: report it as unhealthy. --help still exits 0.
+        return 1 if exc.code else 0
 
     url = healthcheck_url(
         args.host, args.port, READY_PATH if args.ready else HEALTH_PATH
@@ -186,14 +190,14 @@ def main() -> None:
 
     parser.add_argument(
         "--host",
-        default=os.getenv(ENV_VAR_MCP_HOST, DEFAULT_MCP_HOST),
+        default=os.getenv(ENV_MCP_HOST, DEFAULT_MCP_HOST),
         help=f"Host to bind HTTP/SSE server to (default: {DEFAULT_MCP_HOST})",
     )
 
     parser.add_argument(
         "--port",
         type=int,
-        default=int(os.getenv(ENV_VAR_MCP_PORT, str(DEFAULT_MCP_PORT))),
+        default=os.getenv(ENV_MCP_PORT, str(DEFAULT_MCP_PORT)),
         help=f"Port to bind HTTP/SSE server to (default: {DEFAULT_MCP_PORT})",
     )
 

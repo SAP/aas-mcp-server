@@ -8,8 +8,8 @@ Health endpoints for the HTTP transports (issue #150).
 only opens after the spec is loaded and the tools are registered, so a 200
 also means the server is ready to serve MCP requests.
 
-``GET /ready`` (readiness) additionally checks that the AAS backend is
-reachable and answers 503 if it isn't. It stays separate from liveness so a
+``GET /ready`` (readiness) additionally checks that the AAS backend answers
+as an AAS service and answers 503 if it doesn't. It stays separate from liveness so a
 backend outage takes the server out of rotation without getting it restarted.
 
 Both are plain HTTP routes, outside the MCP layer: no MCP session, and the
@@ -36,10 +36,11 @@ logger = logging.getLogger(__name__)
 STATUS_OK = "ok"
 STATUS_UNAVAILABLE = "unavailable"
 _NO_STORE = {"Cache-Control": "no-store"}
-# Any backend answer below this status means it is reachable. 401, 403 and
-# 404 count as reachable: the probe has no token, and not every backend
-# serves the configured path.
-_FIRST_UNAVAILABLE_STATUS = 500
+# The answers AAS Part 2 defines for GET /description (GetSelfDescription):
+# 200, or 401/403 from a backend that wants a token, since the probe sends
+# none. Anything else is not ready: a 404 (wrong AAS_BASE_URL, or a backend
+# without the check path), a redirect, another 4xx or a 5xx.
+_READY_STATUSES = frozenset({200, 401, 403})
 
 
 def validate_ready_check_path(path: str) -> str:
@@ -59,11 +60,11 @@ def validate_ready_check_path(path: str) -> str:
 
 
 class BackendReadinessCheck:
-    """Tells whether the AAS backend is reachable, caching the answer.
+    """Tells whether the AAS backend is ready, caching the answer.
 
     One request at most per ``cache_seconds``; probes that arrive while a
-    request is running wait for its result. Only a change between reachable
-    and unreachable is logged above DEBUG, so a long outage logs one warning.
+    request is running wait for its result. Only a change between ready and
+    not ready is logged above DEBUG, so a long outage logs one warning.
     """
 
     def __init__(
@@ -100,16 +101,14 @@ class BackendReadinessCheck:
                 response = await self._client.get(self._path)
         except httpx2.HTTPError as exc:
             return False, type(exc).__name__
-        if response.status_code >= _FIRST_UNAVAILABLE_STATUS:
-            return False, f"HTTP {response.status_code}"
-        return True, f"HTTP {response.status_code}"
+        return response.status_code in _READY_STATUSES, f"HTTP {response.status_code}"
 
     def _log_result(self, ready: bool, reason: str) -> None:
         if ready and self._ready is False:
-            logger.info("AAS backend is reachable again (%s %s)", self._path, reason)
+            logger.info("AAS backend is ready again (%s %s)", self._path, reason)
         elif not ready and self._ready is not False:
             logger.warning(
-                "AAS backend is not reachable, /ready answers 503 (%s: %s)",
+                "AAS backend is not ready, /ready answers 503 (%s: %s)",
                 self._path,
                 reason,
             )

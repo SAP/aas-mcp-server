@@ -19,7 +19,6 @@ from aas_mcp_server.cli import (
     main,
     run_healthcheck,
     healthcheck_url,
-    _WILDCARD_PROBE_HOSTS,
     HEALTHCHECK_COMMAND,
     ENV_VAR_MCP_TRANSPORT,
     ENV_VAR_AAS_MCP_ENABLE_WRITES,
@@ -30,7 +29,7 @@ from aas_mcp_server.cli import (
     ENABLE_WRITES_TRUE_VALUE,
     CLI_PROGRAM_NAME,
 )
-from aas_mcp_server.constants import HEALTH_PATH, READY_PATH, WILDCARD_BIND_ADDRESSES
+from aas_mcp_server.constants import HEALTH_PATH, READY_PATH
 
 
 class TestMain:
@@ -472,8 +471,19 @@ class TestHealthcheck:
     def test_healthcheck_url(self, host, expected):
         assert healthcheck_url(host, 8000, HEALTH_PATH) == expected
 
-    def test_every_wildcard_address_has_a_probe_host(self):
-        assert set(_WILDCARD_PROBE_HOSTS) == WILDCARD_BIND_ADDRESSES
+    @pytest.mark.parametrize("port", ["abc", "", "80.5"])
+    def test_invalid_mcp_port_exits_1_without_traceback(self, port, capsys):
+        """A bad MCP_PORT is a usage error. It exits 1, not argparse's 2,
+        which Docker reserves for health commands."""
+        with patch.dict(os.environ, {"MCP_PORT": port}):
+            assert run_healthcheck([]) == 1
+        err = capsys.readouterr().err
+        assert "--port: invalid int value" in err
+        assert "Traceback" not in err
+
+    def test_help_exits_0(self, capsys):
+        assert run_healthcheck(["--help"]) == 0
+        assert "MCP_PORT" in capsys.readouterr().out
 
     def test_main_dispatches_without_building_a_server(self, probe_server):
         argv = [
