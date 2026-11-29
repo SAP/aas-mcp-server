@@ -239,6 +239,8 @@ docker run \
   ghcr.io/sap/aas-mcp-server:latest
 ```
 
+For Docker Compose and Kubernetes probes, see [Health Checks](#health-checks).
+
 Register with an MCP client (example using Claude CLI):
 
 ```bash
@@ -456,6 +458,82 @@ Metrics turn on when `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_METRIC
 The first two follow the OpenTelemetry semantic conventions for MCP and HTTP clients, with the bucket boundaries those conventions recommend. A histogram's count is the number of requests, so tool call throughput and error rate come from `mcp.server.operation.duration` (filter on `error.type`), and backend latency and error rate from `http.client.request.duration`.
 
 `error.type` is the backend status code for HTTP errors (`"500"`), `RateLimitError` or `NotFoundError` for denials, and otherwise the root cause's exception class. Attributes never contain URLs, AAS identifiers, token subjects, client ids or error messages, so their cardinality stays low. `gen_ai.tool.name` is only set when the server has a tool with the requested name: a call to a made-up name is still counted (with `error.type=NotFoundError`, or `RateLimitError` if it was rejected first), but the name itself is left out, so clients cannot create new series. Like spans, metrics go only to the OTLP endpoint and never to stdout.
+
+## Health Checks
+
+With the `http`, `sse` and `streamable-http` transports the server answers two plain HTTP endpoints for Docker, Kubernetes and load balancers. The stdio transport has no port, so it has neither.
+
+| Endpoint | Answers | Use as |
+|----------|---------|--------|
+| `GET /health` | `200 {"status":"ok"}` as soon as the server accepts connections. The port only opens once the spec is loaded and the tools are registered. | Liveness and startup probe |
+| `GET /ready` | `200 {"status":"ok"}` when the AAS backend is reachable, otherwise `503 {"status":"unavailable"}`. | Readiness probe, `depends_on: condition: service_healthy` |
+
+Keep the two apart: `/health` does not depend on the backend, so a backend outage takes the server out of rotation via `/ready` without getting the container restarted.
+
+The endpoints sit outside the MCP layer. A probe opens no MCP session and creates no audit events, metrics or traces, and the rate limit does not apply. They need no token when OAuth is enabled, since probes carry none, and they return only the status, nothing about the configuration or the backend.
+
+**Backend check.** For `/ready` the server sends `GET <AAS_BASE_URL><AAS_READY_CHECK_PATH>` to the backend. Any answer below 500 counts as reachable, including 401, 403 and 404: the check sends no Authorization header (only the static `AAS_HTTP_HEADERS`), and not every backend serves `/description`. A 5xx answer, a timeout or a connection error makes the server unready. The result is cached for 5 seconds, so frequent probes reach the backend at most once in that time. The server logs a warning when the backend becomes unreachable and an info line when it is back, not on every probe.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `AAS_READY_CHECK_PATH` | `/description` | Backend path for the readiness check, relative to `AAS_BASE_URL`. Must start with `/`. |
+| `AAS_READY_CHECK_TIMEOUT` | `2` | Seconds to wait for the backend. Keep it below the probe's own timeout. |
+
+**Logs.** Probes don't show up in the logs: their uvicorn access log lines and the backend request of `/ready` are dropped. With `LOG_LEVEL=DEBUG` they are kept, to check that a probe reaches the server.
+
+### Docker Compose
+
+The image has no curl or wget. Use the `healthcheck` subcommand instead: it calls `/health` (or `/ready` with `--ready`) on `MCP_HOST`:`MCP_PORT` and exits `0` when the answer is `200`, otherwise `1`. A wildcard `MCP_HOST` such as `0.0.0.0` is checked on loopback, and `HTTP_PROXY` is ignored. `--host`, `--port` and `--timeout` (default 3 seconds) override the defaults.
+
+```yaml
+services:
+  aas-repo-mcp:
+    image: ghcr.io/sap/aas-mcp-server:latest
+    environment:
+      AAS_COMPONENT: aas-repo
+      AAS_BASE_URL: http://aas-env:8081
+      MCP_TRANSPORT: streamable-http
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: 8000
+    volumes:
+      - ./config.yaml:/app/config/config.yaml:ro
+      - ./specs:/app/config/specs:ro
+    healthcheck:
+      test: ["CMD", "aas-mcp-server", "healthcheck", "--ready"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+```
+
+With this, `docker compose up --wait` and `depends_on: { aas-repo-mcp: { condition: service_healthy } }` wait until the server is ready to use. Use `healthcheck` without `--ready` if the container should count as healthy while the backend is down.
+
+The image itself defines no `HEALTHCHECK`, because its default transport is stdio.
+
+### Kubernetes
+
+```yaml
+containers:
+  - name: aas-repo-mcp
+    image: ghcr.io/sap/aas-mcp-server:latest
+    env:
+      - { name: MCP_TRANSPORT, value: streamable-http }
+      - { name: MCP_HOST, value: 0.0.0.0 }
+      - { name: MCP_PORT, value: "8000" }
+    ports:
+      - containerPort: 8000
+    startupProbe:
+      httpGet: { path: /health, port: 8000 }
+      periodSeconds: 2
+      failureThreshold: 30
+    livenessProbe:
+      httpGet: { path: /health, port: 8000 }
+      periodSeconds: 10
+    readinessProbe:
+      httpGet: { path: /ready, port: 8000 }
+      periodSeconds: 10
+      timeoutSeconds: 3
+```
 
 ## Supported Components
 

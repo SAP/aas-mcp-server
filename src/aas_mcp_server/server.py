@@ -50,9 +50,14 @@ from .config import ComponentConfig
 from .spec_processor import process_component_spec
 from .schema_flattener import flatten_spec_schemas
 from .backend_auth import BackendTokenProvider, build_backend_token_provider
-from .http_client import build_async_client
+from .http_client import build_async_client, build_probe_client
 from .tool_curation import curate_openapi_spec, prune_unused_schemas
-from .logging import configure_logging
+from .logging import configure_logging, suppress_probe_logs
+from .health import (
+    BackendReadinessCheck,
+    register_health_routes,
+    validate_ready_check_path,
+)
 from .audit import AuditMiddleware, ToolOperationIndex
 from .metrics import MetricsMiddleware, configure_metrics
 from .tracing import configure_tracing
@@ -60,6 +65,8 @@ from .constants import (
     DEFAULT_AUDIT_LOG_ENABLED,
     DEFAULT_LOG_LEVEL,
     DEFAULT_RATE_LIMIT_PER_MINUTE,
+    DEFAULT_READY_CHECK_PATH,
+    DEFAULT_READY_CHECK_TIMEOUT,
     DEFAULT_VALIDATE_OUTPUT,
     LOCALHOST_ADDRESSES,
     SECONDS_PER_MINUTE,
@@ -76,6 +83,8 @@ from .constants import (
     ENV_MCP_RATE_LIMIT_PER_MINUTE,
     ENV_AAS_VALIDATE_OUTPUT,
     ENV_AUDIT_LOG_ENABLED,
+    ENV_AAS_READY_CHECK_PATH,
+    ENV_AAS_READY_CHECK_TIMEOUT,
     OAUTH_SCOPE_OPENID,
 )
 
@@ -85,21 +94,27 @@ HTTP_TRANSPORTS = frozenset({"http", "sse", "streamable-http"})
 
 
 @asynccontextmanager
-async def _provider_lifespan(
+async def _server_lifespan(
     server: FastMCP,  # noqa: ARG001 — required by FastMCP lifespan protocol
     provider: BackendTokenProvider,
+    readiness: BackendReadinessCheck | None = None,
 ) -> AsyncIterator[None]:
-    """Lifespan context manager that closes the backend token provider on shutdown.
+    """Lifespan context manager that closes long-lived clients on shutdown.
 
     Only providers that implement ``aclose()`` (currently TokenExchangeStrategy)
-    need cleanup; all others are no-ops.
+    need cleanup; all others are no-ops. The readiness check (HTTP transports
+    only) holds its own backend client.
     """
     try:
         yield
     finally:
-        aclose = getattr(provider, "aclose", None)
-        if callable(aclose):
-            await aclose()
+        try:
+            aclose = getattr(provider, "aclose", None)
+            if callable(aclose):
+                await aclose()
+        finally:
+            if readiness is not None:
+                await readiness.aclose()
 
 
 def _parse_bool(env_var: str, default: bool) -> bool:
@@ -471,6 +486,22 @@ def build_mcp_server(
         **({"traced": True} if instrumented else {}),
     )
 
+    # Readiness check for /ready (HTTP transports only, issue #150). Built
+    # before the server so a bad AAS_READY_CHECK_* value fails at startup.
+    readiness: BackendReadinessCheck | None = None
+    if transport in HTTP_TRANSPORTS:
+        readiness = BackendReadinessCheck(
+            client=build_probe_client(
+                base_url,
+                timeout=_parse_positive_float(
+                    ENV_AAS_READY_CHECK_TIMEOUT, DEFAULT_READY_CHECK_TIMEOUT
+                ),
+            ),
+            path=validate_ready_check_path(
+                os.getenv(ENV_AAS_READY_CHECK_PATH, DEFAULT_READY_CHECK_PATH)
+            ),
+        )
+
     # Build auth provider (None when OAuth not configured)
     auth_provider = build_auth_provider(host=host, port=port)
 
@@ -526,7 +557,7 @@ def build_mcp_server(
     # lifespan: closes the backend token provider's connection pool on shutdown.
     # TokenExchangeStrategy and ClientCredentialsStrategy each hold a long-lived
     # httpx2.AsyncClient that needs explicit cleanup (aclose); ForwardStrategy
-    # and NoneStrategy are stateless.
+    # and NoneStrategy are stateless. The readiness check's client is closed too.
     mcp = FastMCP.from_openapi(
         openapi_spec=curated,
         client=client,
@@ -535,8 +566,17 @@ def build_mcp_server(
         middleware=middleware,
         mask_error_details=True,
         validate_output=validate_output,
-        lifespan=partial(_provider_lifespan, provider=backend_token_provider),
+        lifespan=partial(
+            _server_lifespan, provider=backend_token_provider, readiness=readiness
+        ),
         **component_fn_kwargs,
     )
+
+    # /health and /ready for Docker and Kubernetes probes (issue #150). They
+    # are registered after the tools, and the port opens later still, so a
+    # probe can never see a half-built server.
+    if readiness is not None:
+        register_health_routes(mcp, readiness)
+        suppress_probe_logs(log_level)
 
     return mcp

@@ -8,11 +8,19 @@ Tests command-line interface argument parsing and configuration.
 """
 
 import os
+import socket
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import MagicMock, patch
 import pytest
 
 from aas_mcp_server.cli import (
     main,
+    run_healthcheck,
+    healthcheck_url,
+    _WILDCARD_PROBE_HOSTS,
+    HEALTHCHECK_COMMAND,
     ENV_VAR_MCP_TRANSPORT,
     ENV_VAR_AAS_MCP_ENABLE_WRITES,
     ENV_VAR_LOG_LEVEL,
@@ -22,6 +30,7 @@ from aas_mcp_server.cli import (
     ENABLE_WRITES_TRUE_VALUE,
     CLI_PROGRAM_NAME,
 )
+from aas_mcp_server.constants import HEALTH_PATH, READY_PATH, WILDCARD_BIND_ADDRESSES
 
 
 class TestMain:
@@ -366,3 +375,126 @@ class TestUvicornLogConfig:
 
     def test_stdio_has_no_uvicorn(self):
         assert "uvicorn_config" not in self._run_kwargs("stdio", "json")
+
+
+# ---------------------------------------------------------------------------
+# aas-mcp-server healthcheck (issue #150)
+# ---------------------------------------------------------------------------
+
+
+class _ProbeHandler(BaseHTTPRequestHandler):
+    """Answers like a running server: status per path, set on the server."""
+
+    def do_GET(self):  # noqa: N802 — BaseHTTPRequestHandler naming
+        self.server.paths_seen.append(self.path)  # type: ignore[attr-defined]
+        time.sleep(self.server.delay)  # type: ignore[attr-defined]
+        status = self.server.statuses.get(self.path, 404)  # type: ignore[attr-defined]
+        self.send_response(status)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def probe_server():
+    """A local HTTP server on a free port, standing in for the MCP server."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _ProbeHandler)
+    server.daemon_threads = True
+    server.statuses = {HEALTH_PATH: 200, READY_PATH: 200}  # type: ignore[attr-defined]
+    server.paths_seen = []  # type: ignore[attr-defined]
+    server.delay = 0.0  # type: ignore[attr-defined]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class TestHealthcheck:
+    """Tests for the healthcheck subcommand."""
+
+    @staticmethod
+    def _port(server) -> str:
+        return str(server.server_address[1])
+
+    def test_healthy_exits_0(self, probe_server, capsys):
+        assert run_healthcheck(["--port", self._port(probe_server)]) == 0
+        assert probe_server.paths_seen == [HEALTH_PATH]
+        assert "healthy" in capsys.readouterr().out
+
+    def test_ready_checks_ready_path(self, probe_server):
+        assert run_healthcheck(["--ready", "--port", self._port(probe_server)]) == 0
+        assert probe_server.paths_seen == [READY_PATH]
+
+    def test_503_exits_1(self, probe_server, capsys):
+        probe_server.statuses[READY_PATH] = 503
+        assert run_healthcheck(["--ready", "--port", self._port(probe_server)]) == 1
+        assert "HTTP 503" in capsys.readouterr().err
+
+    def test_nothing_listening_exits_1(self, capsys):
+        assert run_healthcheck(["--port", str(_free_port())]) == 1
+        assert "HTTP transport" in capsys.readouterr().err
+
+    def test_timeout_exits_1(self, probe_server):
+        probe_server.delay = 1.0
+        args = ["--port", self._port(probe_server), "--timeout", "0.2"]
+        assert run_healthcheck(args) == 1
+
+    def test_reads_host_and_port_from_env(self, probe_server):
+        """In the container MCP_HOST is a wildcard address; the check uses loopback."""
+        env = {"MCP_HOST": "0.0.0.0", "MCP_PORT": self._port(probe_server)}
+        with patch.dict(os.environ, env):
+            assert run_healthcheck([]) == 0
+
+    def test_ignores_http_proxy(self, probe_server):
+        """HTTP_PROXY in the container must not reroute the local probe."""
+        env = {"HTTP_PROXY": "http://127.0.0.1:1", "http_proxy": "http://127.0.0.1:1"}
+        with patch.dict(os.environ, env):
+            assert run_healthcheck(["--port", self._port(probe_server)]) == 0
+
+    @pytest.mark.parametrize(
+        ("host", "expected"),
+        [
+            ("0.0.0.0", "http://127.0.0.1:8000/health"),
+            ("::", "http://[::1]:8000/health"),
+            ("127.0.0.1", "http://127.0.0.1:8000/health"),
+            ("::1", "http://[::1]:8000/health"),
+            ("mcp.internal", "http://mcp.internal:8000/health"),
+        ],
+    )
+    def test_healthcheck_url(self, host, expected):
+        assert healthcheck_url(host, 8000, HEALTH_PATH) == expected
+
+    def test_every_wildcard_address_has_a_probe_host(self):
+        assert set(_WILDCARD_PROBE_HOSTS) == WILDCARD_BIND_ADDRESSES
+
+    def test_main_dispatches_without_building_a_server(self, probe_server):
+        argv = [
+            CLI_PROGRAM_NAME,
+            HEALTHCHECK_COMMAND,
+            "--port",
+            self._port(probe_server),
+        ]
+        with (
+            patch("sys.argv", argv),
+            patch("aas_mcp_server.cli.build_mcp_server") as mock_build,
+            patch("aas_mcp_server.cli.load_config") as mock_load,
+        ):
+            with pytest.raises(SystemExit) as exc_info:
+                main()
+        assert exc_info.value.code == 0
+        mock_build.assert_not_called()
+        mock_load.assert_not_called()
+
+    def test_main_exits_1_when_unhealthy(self):
+        argv = [CLI_PROGRAM_NAME, HEALTHCHECK_COMMAND, "--port", str(_free_port())]
+        with patch("sys.argv", argv), pytest.raises(SystemExit) as exc_info:
+            main()
+        assert exc_info.value.code == 1

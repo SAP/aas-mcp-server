@@ -76,6 +76,8 @@ ENV_AAS_BASE_URL = "AAS_BASE_URL"
 ENV_AAS_HTTP_TIMEOUT = "AAS_HTTP_TIMEOUT"
 ENV_AAS_HTTP_HEADERS = "AAS_HTTP_HEADERS"
 ENV_AAS_FORWARD_HEADERS = "AAS_FORWARD_HEADERS"
+ENV_AAS_READY_CHECK_PATH = "AAS_READY_CHECK_PATH"
+ENV_AAS_READY_CHECK_TIMEOUT = "AAS_READY_CHECK_TIMEOUT"
 
 # Inbound HTTP header forwarding
 # Keep these aligned with FastMCP's get_http_headers() exclusion set.
@@ -158,6 +160,21 @@ LOCALHOST_ADDRESSES = frozenset({"127.0.0.1", "::1", "localhost"})
 # Wildcard bind addresses — not client-reachable and must not be advertised
 # in OAuth resource metadata without an explicit OAUTH_SERVER_BASE_URL override.
 WILDCARD_BIND_ADDRESSES = frozenset({"0.0.0.0", "::"})
+
+# ============================================================================
+# Health endpoints (HTTP transports only, see health.py)
+# ============================================================================
+HEALTH_PATH = "/health"
+READY_PATH = "/ready"
+HEALTH_PROBE_PATHS = frozenset({HEALTH_PATH, READY_PATH})
+# Backend path the readiness check requests. Every AAS API service defines
+# GET /description (Part 2); a backend without it still counts as reachable,
+# because any answer below 500 does.
+DEFAULT_READY_CHECK_PATH = "/description"
+DEFAULT_READY_CHECK_TIMEOUT = 2.0  # seconds, keep below the probe's own timeout
+# One backend request per this many seconds at most, however often probes come.
+READY_CHECK_CACHE_SECONDS = 5.0
+DEFAULT_HEALTHCHECK_TIMEOUT = 3.0  # seconds, for `aas-mcp-server healthcheck`
 
 # ============================================================================
 # OpenTelemetry Tracing (opt-in, see tracing.py)
