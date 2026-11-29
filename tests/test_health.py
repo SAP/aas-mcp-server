@@ -49,7 +49,11 @@ from aas_mcp_server.logging import (
     readiness_probe_context,
     suppress_probe_logs,
 )
-from aas_mcp_server.server import _server_lifespan, build_mcp_server
+from aas_mcp_server.server import (
+    HTTP_TRANSPORTS,
+    _server_lifespan,
+    build_mcp_server,
+)
 
 # ---------------------------------------------------------------------------
 # Test constants
@@ -58,7 +62,6 @@ from aas_mcp_server.server import _server_lifespan, build_mcp_server
 BACKEND_URL = "http://aas-backend:8081"
 CHECK_PATH = "/description"
 HEALTH_LOGGER = "aas_mcp_server.health"
-HTTP_TRANSPORTS = ["http", "streamable-http", "sse"]
 
 TEST_ISSUER_URL = "https://idp.example.com/realms/test"
 TEST_TOKEN = "valid-token"
@@ -164,6 +167,20 @@ def asgi_client(mcp: FastMCP, transport: str = "http") -> httpx2.AsyncClient:
     return httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=app), base_url="http://testserver"
     )
+
+
+# MCP endpoint of each transport in FastMCP's http_app
+MCP_ENDPOINTS = {"streamable-http": "/mcp", "sse": "/sse"}
+
+
+async def unauthenticated_mcp_call(
+    client: httpx2.AsyncClient, transport: str, url: str
+) -> httpx2.Response:
+    """An MCP request without a token: SSE opens its stream with GET,
+    streamable-http sends a POST."""
+    if transport == "sse":
+        return await client.get(url)
+    return await client.post(url, json=MCP_REQUEST)
 
 
 def make_mock_component(name: str = "aas-repo") -> MagicMock:
@@ -347,7 +364,7 @@ class TestValidateReadyCheckPath:
 
 class TestHealthRoutes:
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("transport", HTTP_TRANSPORTS)
+    @pytest.mark.parametrize("transport", sorted(HTTP_TRANSPORTS))
     async def test_health_ok_on_every_http_transport(self, transport):
         async with asgi_client(make_server(), transport) as client:
             r = await client.get(HEALTH_PATH)
@@ -356,7 +373,7 @@ class TestHealthRoutes:
         assert r.headers["cache-control"] == "no-store"
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("transport", HTTP_TRANSPORTS)
+    @pytest.mark.parametrize("transport", sorted(HTTP_TRANSPORTS))
     async def test_ready_on_every_http_transport(self, transport):
         async with asgi_client(make_server(ready=True), transport) as client:
             assert (await client.get(READY_PATH)).status_code == 200
@@ -397,20 +414,22 @@ class TestHealthRoutes:
         assert recorder.methods == []
 
     @pytest.mark.asyncio
-    async def test_no_token_needed_when_auth_is_on(self):
+    @pytest.mark.parametrize("transport", sorted(MCP_ENDPOINTS))
+    async def test_no_token_needed_when_auth_is_on(self, transport):
         """FastMCP guards only the MCP endpoint; a probe without a token gets
         through while an MCP request without one is still rejected."""
         verifier = StaticTokenVerifier(
             tokens={TEST_TOKEN: {"client_id": "c", "scopes": []}}
         )
         mcp = make_server(auth=verifier)
-        async with run_server_async(mcp, transport="streamable-http") as url:
+        async with run_server_async(mcp, transport=transport) as url:
             parsed = urlparse(url)
             base = f"{parsed.scheme}://{parsed.netloc}"
-            async with httpx2.AsyncClient() as client:
+            # The timeout keeps an SSE stream that wrongly opens from hanging the test.
+            async with httpx2.AsyncClient(timeout=5) as client:
                 health = await client.get(f"{base}{HEALTH_PATH}")
                 ready = await client.get(f"{base}{READY_PATH}")
-                mcp_call = await client.post(url, json=MCP_REQUEST)
+                mcp_call = await unauthenticated_mcp_call(client, transport, url)
         assert health.status_code == 200
         assert ready.status_code == 200
         assert mcp_call.status_code == 401
@@ -422,7 +441,7 @@ class TestHealthRoutes:
 
 
 class TestBuildMcpServerHealth:
-    @pytest.mark.parametrize("transport", HTTP_TRANSPORTS)
+    @pytest.mark.parametrize("transport", sorted(HTTP_TRANSPORTS))
     def test_http_transports_get_health_routes(self, transport):
         assert {HEALTH_PATH, READY_PATH} <= route_paths(build_server(transport))
 
@@ -461,7 +480,8 @@ class TestBuildMcpServerHealth:
         build_server("stdio")
 
     @pytest.mark.asyncio
-    async def test_health_without_token_when_oauth_is_on(self, monkeypatch):
+    @pytest.mark.parametrize("transport", sorted(MCP_ENDPOINTS))
+    async def test_health_without_token_when_oauth_is_on(self, monkeypatch, transport):
         """The real server builder with OIDCProxy: /health needs no token."""
         for name, value in {
             "OAUTH_ISSUER_URL": TEST_ISSUER_URL,
@@ -478,11 +498,13 @@ class TestBuildMcpServerHealth:
         with patch(
             "fastmcp.server.auth.oidc_proxy.httpx2.get", return_value=oidc_response
         ):
-            mcp = build_server("streamable-http")
+            mcp = build_server(transport)
 
-        async with asgi_client(mcp, "streamable-http") as client:
+        async with asgi_client(mcp, transport) as client:
             health = await client.get(HEALTH_PATH)
-            mcp_call = await client.post("/mcp", json=MCP_REQUEST)
+            mcp_call = await unauthenticated_mcp_call(
+                client, transport, MCP_ENDPOINTS[transport]
+            )
         assert health.status_code == 200
         assert health.json() == {"status": STATUS_OK}
         assert mcp_call.status_code == 401
