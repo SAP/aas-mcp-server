@@ -512,16 +512,23 @@ The image itself defines no `HEALTHCHECK`, because its default transport is stdi
 
 ### Kubernetes
 
+The pod needs the same settings and files as the Compose service above. Here `config.yaml` comes from a ConfigMap and the specs from a volume; use whatever volume type holds your specs.
+
 ```yaml
 containers:
   - name: aas-repo-mcp
     image: ghcr.io/sap/aas-mcp-server:latest
     env:
+      - { name: AAS_COMPONENT, value: aas-repo }
+      - { name: AAS_BASE_URL, value: "http://aas-env:8081" }
       - { name: MCP_TRANSPORT, value: streamable-http }
       - { name: MCP_HOST, value: 0.0.0.0 }
       - { name: MCP_PORT, value: "8000" }
     ports:
       - containerPort: 8000
+    volumeMounts:
+      - { name: config, mountPath: /app/config/config.yaml, subPath: config.yaml, readOnly: true }
+      - { name: specs, mountPath: /app/config/specs, readOnly: true }
     startupProbe:
       httpGet: { path: /health, port: 8000 }
       periodSeconds: 2
@@ -533,6 +540,11 @@ containers:
       httpGet: { path: /ready, port: 8000 }
       periodSeconds: 10
       timeoutSeconds: 3
+volumes:
+  - name: config
+    configMap: { name: aas-repo-mcp-config }
+  - name: specs
+    persistentVolumeClaim: { claimName: aas-specs }
 ```
 
 ## Supported Components
