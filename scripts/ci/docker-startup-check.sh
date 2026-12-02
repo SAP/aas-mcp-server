@@ -2,10 +2,13 @@
 # SPDX-FileCopyrightText: 2026 SAP SE or an SAP affiliate company and aas-mcp-server contributors
 # SPDX-License-Identifier: Apache-2.0
 #
-# docker-startup-check.sh — Two-part startup check for the aas-mcp-server
+# docker-startup-check.sh — Three-part startup check for the aas-mcp-server
 # Docker image. Verifies that a given AAS component:
 #   1. Responds correctly to an MCP `initialize` handshake (handshake phase).
 #   2. Stays running for UPTIME_SECONDS without exiting non-zero (uptime phase).
+#   3. Starts with the streamable-http transport and turns healthy through
+#      `aas-mcp-server healthcheck`, while /ready reports the missing backend
+#      (HTTP health phase).
 #
 # Used by the CI `integration-test` matrix job and runnable locally.
 
@@ -17,7 +20,7 @@ usage() {
   cat <<EOF
 Usage: $0 <component> <config-host-path> <spec-host-path>
 
-Runs a two-part Docker startup check for one AAS MCP component.
+Runs a three-part Docker startup check for one AAS MCP component.
 
 Arguments:
   <component>          One of: aas-repo, submodel-repo, aas-registry, submodel-registry,
@@ -28,6 +31,7 @@ Arguments:
 Environment variables:
   UPTIME_SECONDS      Seconds to wait during the uptime phase (default: 10)
   HANDSHAKE_TIMEOUT   Max seconds to wait for the tools/list reply (default: 60)
+  HEALTH_TIMEOUT      Max seconds to wait for the HTTP container to turn healthy (default: 60)
   IMAGE_TAG           Docker image tag to use (default: aas-mcp-server:test)
 
 Example:
@@ -54,6 +58,7 @@ SPEC_PATH="$3"
 
 UPTIME_SECONDS="${UPTIME_SECONDS:-10}"
 HANDSHAKE_TIMEOUT="${HANDSHAKE_TIMEOUT:-60}"
+HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-60}"
 IMAGE_TAG="${IMAGE_TAG:-aas-mcp-server:test}"
 
 # ---------------------------------------------------------------- setup --
@@ -89,26 +94,29 @@ ENV_ARGS=(
   -e "AAS_BASE_URL=http://localhost:8081"
 )
 
-# Private temp dir for state (uptime cidfile, handshake stderr).
+# Private temp dir for state (container cidfiles, handshake stderr).
 # `mktemp -d` avoids the TOCTOU window of `mktemp -u` (which returns a name
 # without creating the file). Docker's `--cidfile` requires that the target
-# path does NOT exist yet, hence we put the cidfile *inside* the dir.
+# path does NOT exist yet, hence we put the cidfiles *inside* the dir.
 STATE_DIR="$(mktemp -d)"
 UPTIME_CIDFILE="${STATE_DIR}/container.cid"
+HEALTH_CIDFILE="${STATE_DIR}/health.cid"
 HANDSHAKE_LOG="${STATE_DIR}/handshake.stderr"
 
 # Cleanup takes an explicit exit code because `trap '... ; cleanup' EXIT` would
 # otherwise clobber $? with the exit code of the last command in the trap.
 cleanup() {
   local rc="${1:-$?}"
-  if [[ -f "$UPTIME_CIDFILE" ]]; then
-    local cid
-    cid="$(cat "$UPTIME_CIDFILE" 2>/dev/null || true)"
-    if [[ -n "$cid" ]]; then
-      docker stop --time 2 "$cid" >/dev/null 2>&1 || true
-      docker rm -f "$cid"        >/dev/null 2>&1 || true
+  local cidfile cid
+  for cidfile in "$UPTIME_CIDFILE" "$HEALTH_CIDFILE"; do
+    if [[ -f "$cidfile" ]]; then
+      cid="$(cat "$cidfile" 2>/dev/null || true)"
+      if [[ -n "$cid" ]]; then
+        docker stop --time 2 "$cid" >/dev/null 2>&1 || true
+        docker rm -f "$cid"        >/dev/null 2>&1 || true
+      fi
     fi
-  fi
+  done
   rm -rf "$STATE_DIR"
   exit "$rc"
 }
@@ -118,7 +126,7 @@ echo "=== docker-startup-check: component=${COMPONENT} image=${IMAGE_TAG} uptime
 
 # ---------------------------------------------------- phase 1: handshake --
 
-echo "--- Phase 1/2: MCP initialize + tools/list ---"
+echo "--- Phase 1/3: MCP initialize + tools/list ---"
 
 EXPECTED_NAME="AAS MCP Server (${COMPONENT})"
 # Three JSON-RPC messages, newline-delimited, per the MCP handshake protocol:
@@ -235,7 +243,7 @@ echo "OK: serverInfo.name == \"$EXPECTED_NAME\", tools/list returned $TOOL_COUNT
 
 # ------------------------------------------------------ phase 2: uptime --
 
-echo "--- Phase 2/2: uptime check (${UPTIME_SECONDS}s) ---"
+echo "--- Phase 2/3: uptime check (${UPTIME_SECONDS}s) ---"
 
 # `-i` keeps stdin attached; the server blocks on stdin.readline() and will not
 # exit on its own. `-d` detaches so we can inspect it after N seconds.
@@ -263,6 +271,74 @@ if [[ "$STATE_RUNNING" != "true" ]] || [[ "$STATE_EXITCODE" != "0" ]]; then
 fi
 
 echo "OK: container is still running with exit code 0 after ${UPTIME_SECONDS}s"
+
+# ------------------------------------------------- phase 3: HTTP health --
+
+echo "--- Phase 3/3: streamable-http, /health and /ready (max ${HEALTH_TIMEOUT}s) ---"
+
+# The healthcheck a Docker Compose user configures (README, "Health Checks"),
+# run by Docker itself. Waiting for "healthy" is what `docker compose up
+# --wait` relies on. During the start period failed checks keep the status
+# at "starting" instead of "unhealthy".
+docker run -d \
+  --cidfile "$HEALTH_CIDFILE" \
+  "${MOUNT_ARGS[@]}" "${ENV_ARGS[@]}" \
+  -e MCP_TRANSPORT=streamable-http \
+  -e MCP_HOST=0.0.0.0 \
+  -e MCP_PORT=8000 \
+  --health-cmd "aas-mcp-server healthcheck" \
+  --health-interval 2s \
+  --health-timeout 5s \
+  --health-start-period "${HEALTH_TIMEOUT}s" \
+  "$IMAGE_TAG" \
+  >/dev/null
+
+HEALTH_CID="$(cat "$HEALTH_CIDFILE")"
+echo "detached container: $HEALTH_CID"
+
+health_failure() {
+  echo "ERROR: $1" >&2
+  echo "--- health check log ---" >&2
+  docker inspect --format '{{if .State.Health}}{{range .State.Health.Log}}rc={{.ExitCode}} {{.Output}}{{end}}{{end}}' \
+    "$HEALTH_CID" >&2 2>&1 || true
+  echo "--- container logs ---" >&2
+  docker logs "$HEALTH_CID" >&2 2>&1 || true
+  exit 1
+}
+
+HEALTH_DEADLINE=$((SECONDS + HEALTH_TIMEOUT))
+while :; do
+  HEALTH_STATUS="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$HEALTH_CID" 2>/dev/null || echo "unknown")"
+  [[ "$HEALTH_STATUS" == "healthy" ]] && break
+  if [[ "$(docker inspect --format '{{.State.Running}}' "$HEALTH_CID" 2>/dev/null || echo "unknown")" != "true" ]]; then
+    health_failure "HTTP container exited before it turned healthy (status: ${HEALTH_STATUS:-none})"
+  fi
+  if (( SECONDS >= HEALTH_DEADLINE )); then
+    health_failure "HTTP container not healthy within ${HEALTH_TIMEOUT}s (HEALTH_TIMEOUT), status: ${HEALTH_STATUS:-none}"
+  fi
+  sleep 1
+done
+echo "OK: container turned healthy via 'aas-mcp-server healthcheck' (/health answered 200)"
+
+# CI runs no AAS backend: AAS_BASE_URL points at localhost:8081 inside the
+# container, where nothing listens. /ready must therefore answer 503. This
+# shows the readiness check really asks the backend instead of always
+# answering ok, while /health above stayed independent of it.
+set +e
+READY_OUTPUT="$(docker exec "$HEALTH_CID" aas-mcp-server healthcheck --ready 2>&1)"
+READY_RC=$?
+set -e
+if [[ "$READY_RC" -ne 1 ]] || [[ "$READY_OUTPUT" != *"HTTP 503"* ]]; then
+  health_failure "expected 'healthcheck --ready' to exit 1 with HTTP 503 (no backend), got rc=$READY_RC: $READY_OUTPUT"
+fi
+echo "OK: /ready answered 503 without a backend ('healthcheck --ready' exited 1)"
+
+# Probes must not show up in the access log (the container runs at INFO).
+# By now Docker has probed several times and phase 3 called /ready once.
+if docker logs "$HEALTH_CID" 2>&1 | grep -E '"(GET|HEAD) /(health|ready)[ ?]' >&2; then
+  health_failure "health probes appear in the access log (see lines above)"
+fi
+echo "OK: no health probe in the access log"
 
 # `trap cleanup EXIT` handles docker stop/rm on the way out.
 echo "=== docker-startup-check: PASS (component=${COMPONENT}) ==="

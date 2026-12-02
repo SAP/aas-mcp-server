@@ -27,6 +27,9 @@ Logs still go to stderr, so the stdio transport stays protocol-clean.
 import json
 import logging
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 
 from opentelemetry import trace
@@ -34,6 +37,7 @@ from opentelemetry import trace
 from .constants import (
     DEFAULT_LOG_FORMAT,
     ENV_LOG_FORMAT,
+    HEALTH_PROBE_PATHS,
     LOG_FORMAT_JSON,
     LOG_FORMAT_TEXT,
 )
@@ -51,6 +55,11 @@ LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 LOGGER_HTTPX = "httpx2"
 LOGGER_FASTMCP = "fastmcp"
 LOGGER_MCP = "mcp"
+LOGGER_UVICORN_ACCESS = "uvicorn.access"
+
+# Position of the request path in the args of uvicorn's access log record:
+# (client_addr, method, path_with_query_string, http_version, status_code)
+_UVICORN_ACCESS_PATH_ARG = 2
 
 # LogRecord attributes set by TraceContextFilter
 RECORD_TRACE_ID = "trace_id"
@@ -115,6 +124,74 @@ class JsonFormatter(logging.Formatter):
         if record.stack_info:
             entry["stack"] = self.formatStack(record.stack_info)
         return json.dumps(entry, separators=(",", ":"), default=str)
+
+
+class ProbeAccessLogFilter(logging.Filter):
+    """Drops uvicorn access log lines for the health endpoints.
+
+    Docker and Kubernetes probe every few seconds; one line per probe would
+    bury the real requests. Lines for every other path pass unchanged.
+    """
+
+    def __init__(self, paths: frozenset[str] = HEALTH_PROBE_PATHS) -> None:
+        super().__init__()
+        self._paths = paths
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if not isinstance(args, tuple) or len(args) <= _UVICORN_ACCESS_PATH_ARG:
+            return True
+        path = args[_UVICORN_ACCESS_PATH_ARG]
+        if not isinstance(path, str):
+            return True
+        return path.partition("?")[0] not in self._paths
+
+
+_in_readiness_probe: ContextVar[bool] = ContextVar(
+    "aas_mcp_in_readiness_probe", default=False
+)
+
+
+@contextmanager
+def readiness_probe_context() -> Iterator[None]:
+    """Mark the backend request of the readiness check, see ProbeRequestLogFilter."""
+    token = _in_readiness_probe.set(True)
+    try:
+        yield
+    finally:
+        _in_readiness_probe.reset(token)
+
+
+class ProbeRequestLogFilter(logging.Filter):
+    """Drops httpx2's request line for the readiness check's backend request.
+
+    It is told apart by context, not by URL: a tool call to the same backend
+    path (e.g. GetSelfDescription) keeps its line.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not _in_readiness_probe.get()
+
+
+def _add_filter_once(logger_name: str, log_filter: logging.Filter) -> None:
+    target = logging.getLogger(logger_name)
+    if not any(isinstance(f, type(log_filter)) for f in target.filters):
+        target.addFilter(log_filter)
+
+
+def suppress_probe_logs(level: str) -> None:
+    """Keep health probes out of the logs, except at DEBUG.
+
+    Drops uvicorn's access log line for every probe, and httpx2's request
+    line for the backend request behind /ready. At DEBUG both stay in, to
+    see whether a misconfigured probe reaches the server at all. The filters
+    sit on the loggers themselves, which uvicorn's own logging setup leaves
+    in place. Calling this twice adds each filter once.
+    """
+    if getattr(logging, level.upper(), logging.INFO) <= logging.DEBUG:
+        return
+    _add_filter_once(LOGGER_UVICORN_ACCESS, ProbeAccessLogFilter())
+    _add_filter_once(LOGGER_HTTPX, ProbeRequestLogFilter())
 
 
 def _resolve_log_format() -> tuple[str, str | None]:

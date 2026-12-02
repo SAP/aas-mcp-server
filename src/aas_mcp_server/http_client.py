@@ -353,3 +353,32 @@ def build_async_client(
         timeout=timeout,
         follow_redirects=False,  # Never follow redirects to prevent open-redirect SSRF
     )
+
+
+def build_probe_client(
+    base_url: str,
+    timeout: float,
+    transport: httpx2.AsyncBaseTransport | None = None,
+) -> httpx2.AsyncClient:
+    """
+    Build the client the readiness check uses to reach the AAS backend.
+
+    Unlike :func:`build_async_client` it sends no Authorization header (a
+    probe has no user token to forward or exchange, and must not fetch one
+    from the IdP every few seconds) and is never instrumented, so probes
+    create no spans and no HTTP client metrics. The static AAS_HTTP_HEADERS
+    are kept, since a gateway in front of the backend may need them.
+
+    Args:
+        base_url: Base URL for the AAS backend (validated like the main client).
+        timeout: Request timeout in seconds.
+        transport: Optional transport, for tests.
+    """
+    validate_backend_url(base_url)
+    return httpx2.AsyncClient(
+        base_url=base_url,
+        headers={**_configured_headers(), HEADER_ACCEPT: CONTENT_TYPE_JSON},
+        timeout=timeout,
+        follow_redirects=False,
+        transport=transport,
+    )
