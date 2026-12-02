@@ -472,14 +472,14 @@ Keep the two apart: `/health` does not depend on the backend, so a backend outag
 
 The endpoints sit outside the MCP layer. A probe opens no MCP session and creates no audit events, metrics or traces, and the rate limit does not apply. They need no token when OAuth is enabled, since probes carry none, and they return only the status, nothing about the configuration or the backend.
 
-**Backend check.** For `/ready` the server sends `GET <AAS_BASE_URL><AAS_READY_CHECK_PATH>` to the backend. By default that is `GET /description`, which every AAS API service defines (Part 2). The server is ready when the backend answers `200`, `401` or `403`. The check sends no Authorization header (only the static `AAS_HTTP_HEADERS`), so a backend that wants a token answers 401 or 403. Any other answer makes the server unready, as do a timeout and a connection error. A 404 usually means a wrong `AAS_BASE_URL`. The result is cached for 5 seconds, so frequent probes reach the backend at most once in that time. The server logs a warning when the backend stops being ready and an info line when it is back, not on every probe.
+**Backend check.** For `/ready` the server sends `GET <AAS_BASE_URL><AAS_READY_CHECK_PATH>` to the backend. By default that is `GET /description`, which every AAS API service defines (Part 2). The server is ready when the backend answers `200`, `401` or `403`. The check sends no Authorization header (only the static `AAS_HTTP_HEADERS`), so a backend that wants a token answers 401 or 403. Any other answer makes the server unready, as do a timeout and a connection error. Only the status counts: the check doesn't read the response body. A 404 usually means a wrong `AAS_BASE_URL`. The result is cached for 5 seconds, so frequent probes reach the backend at most once in that time. The server logs a warning when the backend stops being ready and an info line when it is back, not on every probe.
 
 A backend that doesn't serve `/description`, such as SAP BNAC, needs `AAS_READY_CHECK_PATH` set to a path it does serve, e.g. `/shells?limit=1` for an AAS repository or `/submodels?limit=1` for a submodel repository.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `AAS_READY_CHECK_PATH` | `/description` | Backend path for the readiness check, relative to `AAS_BASE_URL`. Must start with `/` and may include a query string. |
-| `AAS_READY_CHECK_TIMEOUT` | `2` | Seconds to wait for the backend. Keep it below the probe's own timeout. |
+| `AAS_READY_CHECK_TIMEOUT` | `2` | Seconds the whole backend request of the readiness check may take, from connecting to the status line and headers. Keep it below the probe's own timeout. |
 
 **Logs.** Probes don't show up in the logs: their uvicorn access log lines and the backend request of `/ready` are dropped. With `LOG_LEVEL=DEBUG` they are kept, to check that a probe reaches the server.
 

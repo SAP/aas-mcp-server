@@ -492,16 +492,15 @@ def build_mcp_server(
     # before the server so a bad AAS_READY_CHECK_* value fails at startup.
     readiness: BackendReadinessCheck | None = None
     if transport in HTTP_TRANSPORTS:
+        ready_timeout = _parse_positive_float(
+            ENV_AAS_READY_CHECK_TIMEOUT, DEFAULT_READY_CHECK_TIMEOUT
+        )
         readiness = BackendReadinessCheck(
-            client=build_probe_client(
-                base_url,
-                timeout=_parse_positive_float(
-                    ENV_AAS_READY_CHECK_TIMEOUT, DEFAULT_READY_CHECK_TIMEOUT
-                ),
-            ),
+            client=build_probe_client(base_url, timeout=ready_timeout),
             path=validate_ready_check_path(
                 os.getenv(ENV_AAS_READY_CHECK_PATH, DEFAULT_READY_CHECK_PATH)
             ),
+            timeout=ready_timeout,
         )
 
     # Build auth provider (None when OAuth not configured)

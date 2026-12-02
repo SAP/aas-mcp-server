@@ -12,7 +12,9 @@ build_mcp_server wires them, and the uvicorn access log filter.
 import asyncio
 import json
 import logging
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import urlparse
 
@@ -124,15 +126,47 @@ class RecordingBackend:
         return httpx2.Response(self.status, json={})
 
 
+class EndlessBodyBackend:
+    """Mock AAS backend: answers 200 at once, then streams a body that never ends."""
+
+    def __init__(self) -> None:
+        self.requests: list[httpx2.Request] = []
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        self.requests.append(request)
+
+        async def endless() -> AsyncIterator[bytes]:
+            while True:
+                yield b"x"
+                await asyncio.sleep(0.001)
+
+        return httpx2.Response(200, content=endless())
+
+
+class HangingBackend:
+    """Mock AAS backend: accepts the request but never answers."""
+
+    def __init__(self) -> None:
+        self.requests: list[httpx2.Request] = []
+
+    async def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        self.requests.append(request)
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+
 def make_check(
-    backend: RecordingBackend,
+    backend: Callable[[httpx2.Request], Any],
     base_url: str = BACKEND_URL,
     clock: FakeClock | None = None,
+    timeout: float = 1.0,
 ) -> BackendReadinessCheck:
     client = build_probe_client(
-        base_url, timeout=1.0, transport=httpx2.MockTransport(backend)
+        base_url, timeout=timeout, transport=httpx2.MockTransport(backend)
     )
-    return BackendReadinessCheck(client, CHECK_PATH, clock=clock or FakeClock())
+    return BackendReadinessCheck(
+        client, CHECK_PATH, timeout=timeout, clock=clock or FakeClock()
+    )
 
 
 class StubReadiness:
@@ -325,6 +359,38 @@ class TestBackendReadinessCheck:
         check = make_check(backend)
         results = await asyncio.gather(*(check.is_ready() for _ in range(5)))
         assert results == [True] * 5
+        assert len(backend.requests) == 1
+
+    @pytest.mark.asyncio
+    async def test_reads_only_the_status_not_the_body(self):
+        """A body that never ends doesn't keep the check running: only the
+        status counts, so the body is never read."""
+        backend = EndlessBodyBackend()
+        async with asyncio.timeout(2):
+            assert await make_check(backend, timeout=0.5).is_ready() is True
+        assert len(backend.requests) == 1
+
+    @pytest.mark.asyncio
+    async def test_hanging_backend_is_not_ready_after_timeout(self, caplog):
+        """The timeout bounds the whole request. httpx2's own timeout only
+        bounds each network operation, which a trickling backend never hits."""
+        backend = HangingBackend()
+        with caplog.at_level(logging.INFO, logger=HEALTH_LOGGER):
+            async with asyncio.timeout(2):
+                assert await make_check(backend, timeout=0.05).is_ready() is False
+        records = [r for r in caplog.records if r.name == HEALTH_LOGGER]
+        assert [r.levelno for r in records] == [logging.WARNING]
+        assert "TimeoutError" in records[0].getMessage()
+
+    @pytest.mark.asyncio
+    async def test_probes_waiting_on_a_hanging_backend_get_the_timeout(self):
+        """Probes queued behind a hanging request get its result once the
+        timeout ends it, and don't start another request."""
+        backend = HangingBackend()
+        check = make_check(backend, timeout=0.05)
+        async with asyncio.timeout(2):
+            results = await asyncio.gather(*(check.is_ready() for _ in range(3)))
+        assert results == [False] * 3
         assert len(backend.requests) == 1
 
     @pytest.mark.asyncio

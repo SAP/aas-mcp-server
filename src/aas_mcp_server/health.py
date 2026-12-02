@@ -28,7 +28,12 @@ from fastmcp import FastMCP
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from .constants import HEALTH_PATH, READY_CHECK_CACHE_SECONDS, READY_PATH
+from .constants import (
+    DEFAULT_READY_CHECK_TIMEOUT,
+    HEALTH_PATH,
+    READY_CHECK_CACHE_SECONDS,
+    READY_PATH,
+)
 from .logging import readiness_probe_context
 
 logger = logging.getLogger(__name__)
@@ -63,19 +68,23 @@ class BackendReadinessCheck:
     """Tells whether the AAS backend is ready, caching the answer.
 
     One request at most per ``cache_seconds``; probes that arrive while a
-    request is running wait for its result. Only a change between ready and
-    not ready is logged above DEBUG, so a long outage logs one warning.
+    request is running wait for its result. A request takes at most
+    ``timeout`` seconds in all, so they never wait longer than that. Only a
+    change between ready and not ready is logged above DEBUG, so a long
+    outage logs one warning.
     """
 
     def __init__(
         self,
         client: httpx2.AsyncClient,
         path: str,
+        timeout: float = DEFAULT_READY_CHECK_TIMEOUT,
         cache_seconds: float = READY_CHECK_CACHE_SECONDS,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._client = client
         self._path = path
+        self._timeout = timeout
         self._cache_seconds = cache_seconds
         self._clock = clock
         self._lock = asyncio.Lock()
@@ -96,12 +105,21 @@ class BackendReadinessCheck:
             return ready
 
     async def _probe(self) -> tuple[bool, str]:
+        # Only the status counts: stream() returns once the headers are in
+        # and never reads the body. The client's timeout applies to each
+        # network operation, so a backend trickling bytes would never hit it;
+        # asyncio.timeout() bounds the whole request, and with it how long
+        # is_ready() holds the lock.
         try:
             with readiness_probe_context():
-                response = await self._client.get(self._path)
+                async with asyncio.timeout(self._timeout):
+                    async with self._client.stream("GET", self._path) as response:
+                        status = response.status_code
+        except TimeoutError:
+            return False, "TimeoutError"
         except httpx2.HTTPError as exc:
             return False, type(exc).__name__
-        return response.status_code in _READY_STATUSES, f"HTTP {response.status_code}"
+        return status in _READY_STATUSES, f"HTTP {status}"
 
     def _log_result(self, ready: bool, reason: str) -> None:
         if ready and self._ready is False:
