@@ -481,6 +481,16 @@ class TestHealthcheck:
         assert "--port: invalid int value" in err
         assert "Traceback" not in err
 
+    @pytest.mark.parametrize("timeout", ["-1", "0", "nan", "inf", "1e400", "abc"])
+    def test_invalid_timeout_exits_1_without_traceback(self, timeout, capsys):
+        """A timeout that isn't a finite number above 0 is a usage error,
+        exit 1 like a bad MCP_PORT. The socket would raise on -1, nan and
+        inf, and turn non-blocking on 0."""
+        assert run_healthcheck(["--timeout", timeout]) == 1
+        err = capsys.readouterr().err
+        assert "argument --timeout:" in err
+        assert "Traceback" not in err
+
     def test_help_exits_0(self, capsys):
         assert run_healthcheck(["--help"]) == 0
         assert "MCP_PORT" in capsys.readouterr().out

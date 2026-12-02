@@ -20,6 +20,7 @@ import argparse
 import os
 import sys
 import logging
+import math
 import urllib.error
 import urllib.request
 
@@ -77,6 +78,24 @@ def healthcheck_url(host: str, port: int, path: str) -> str:
     return f"http://{host}:{port}{path}"
 
 
+def positive_seconds(value: str) -> float:
+    """argparse type: a finite number of seconds greater than 0.
+
+    The socket rejects a negative, NaN or infinite timeout with a traceback,
+    and 0 makes it non-blocking, so the check would report a running server
+    as unreachable.
+    """
+    try:
+        seconds = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid number: {value!r}") from None
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError(
+            f"must be a finite number greater than 0, got {value!r}"
+        )
+    return seconds
+
+
 def run_healthcheck(argv: list[str]) -> int:
     """Run ``aas-mcp-server healthcheck``; return the exit code."""
     parser = argparse.ArgumentParser(
@@ -105,7 +124,7 @@ def run_healthcheck(argv: list[str]) -> int:
     )
     parser.add_argument(
         "--timeout",
-        type=float,
+        type=positive_seconds,
         default=DEFAULT_HEALTHCHECK_TIMEOUT,
         help=f"Seconds to wait for the answer (default: {DEFAULT_HEALTHCHECK_TIMEOUT:g})",
     )
