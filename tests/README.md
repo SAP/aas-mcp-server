@@ -25,6 +25,7 @@ uv run pytest --run-integration
 - **`test_http_client.py`** - HTTP client building
 - **`test_logging.py`** - Logging configuration
 - **`test_server.py`** - MCP server construction
+- **`test_health.py`** - Health and readiness endpoints, probe log filtering
 
 ### Integration Tests
 - **`test_integration_comprehensive.py`** - End-to-end pipeline tests
@@ -98,8 +99,11 @@ The GitHub Actions workflow (`.github/workflows/ci.yml`) runs:
    `aas-registry`, `submodel-registry`, `concept-description-repo`,
    `aas-discovery`) via a
    per-component matrix job.
-   Each leg runs `scripts/ci/docker-startup-check.sh` which performs an MCP
-   `initialize` handshake and a short uptime check.
+   Each leg runs `scripts/ci/docker-startup-check.sh`, which performs an MCP
+   `initialize` handshake, a short uptime check, and an HTTP health check:
+   it starts the container with the streamable-http transport, waits until
+   `aas-mcp-server healthcheck` reports it healthy, and checks that
+   `healthcheck --ready` fails, since CI runs no AAS backend.
 
 ## Docker Startup Integration Test (Local)
 
@@ -130,6 +134,7 @@ done
 Environment variables:
 - `UPTIME_SECONDS` — how long the uptime phase waits (default `10`)
 - `HANDSHAKE_TIMEOUT` — max seconds to wait for the `tools/list` reply (default `60`)
+- `HEALTH_TIMEOUT` — max seconds to wait for the HTTP container to turn healthy (default `60`)
 - `IMAGE_TAG` — image tag to test (default `aas-mcp-server:test`)
 
 Fixtures used by this check live in `tests/fixtures/integration/` and are
