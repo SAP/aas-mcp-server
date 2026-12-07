@@ -47,7 +47,8 @@ class TestForwardStrategy:
         mock_token = MagicMock()
         mock_token.token = "upstream-token-abc"
         with patch(
-            "aas_mcp_server.backend_auth.get_access_token", return_value=mock_token
+            "aas_mcp_server.backend_auth.strategies.forward.get_access_token",
+            return_value=mock_token,
         ):
             strategy = ForwardStrategy()
             result = await strategy.get_token()
@@ -56,7 +57,10 @@ class TestForwardStrategy:
     @pytest.mark.asyncio
     async def test_returns_none_when_no_upstream_token(self):
         """ForwardStrategy returns None when get_access_token() returns None."""
-        with patch("aas_mcp_server.backend_auth.get_access_token", return_value=None):
+        with patch(
+            "aas_mcp_server.backend_auth.strategies.forward.get_access_token",
+            return_value=None,
+        ):
             strategy = ForwardStrategy()
             result = await strategy.get_token()
         assert result is None
@@ -108,11 +112,11 @@ class TestTokenExchangeStrategy:
 
         with (
             patch(
-                "aas_mcp_server.backend_auth.get_access_token",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
                 return_value=mock_upstream,
             ),
             patch(
-                "aas_mcp_server.backend_auth.httpx2.AsyncClient",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
                 return_value=mock_client,
             ),
         ):
@@ -130,7 +134,7 @@ class TestTokenExchangeStrategy:
     @pytest.mark.asyncio
     async def test_returns_none_when_no_upstream_token(self):
         """TokenExchangeStrategy returns None when there is no upstream token to exchange."""
-        with patch("aas_mcp_server.backend_auth.get_access_token", return_value=None):
+        with patch("aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token", return_value=None):
             strategy = TokenExchangeStrategy(
                 token_endpoint="https://idp.example.com/oauth/token",
                 client_id="mcp-client-id",
@@ -153,11 +157,11 @@ class TestTokenExchangeStrategy:
 
         with (
             patch(
-                "aas_mcp_server.backend_auth.get_access_token",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
                 return_value=mock_upstream,
             ),
             patch(
-                "aas_mcp_server.backend_auth.httpx2.AsyncClient",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
                 return_value=mock_client,
             ),
         ):
@@ -197,11 +201,11 @@ class TestTokenExchangeStrategy:
 
         with (
             patch(
-                "aas_mcp_server.backend_auth.get_access_token",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
                 return_value=mock_upstream,
             ),
             patch(
-                "aas_mcp_server.backend_auth.httpx2.AsyncClient",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
                 return_value=mock_client,
             ),
         ):
@@ -230,11 +234,11 @@ class TestTokenExchangeStrategy:
 
         with (
             patch(
-                "aas_mcp_server.backend_auth.get_access_token",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
                 return_value=mock_upstream,
             ),
             patch(
-                "aas_mcp_server.backend_auth.httpx2.AsyncClient",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
                 return_value=mock_client,
             ),
         ):
@@ -260,11 +264,11 @@ class TestTokenExchangeStrategy:
 
         with (
             patch(
-                "aas_mcp_server.backend_auth.get_access_token",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
                 return_value=mock_upstream,
             ),
             patch(
-                "aas_mcp_server.backend_auth.httpx2.AsyncClient",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
                 return_value=mock_client,
             ),
         ):
@@ -299,11 +303,11 @@ class TestTokenExchangeStrategy:
 
         with (
             patch(
-                "aas_mcp_server.backend_auth.get_access_token",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
                 return_value=mock_upstream,
             ),
             patch(
-                "aas_mcp_server.backend_auth.httpx2.AsyncClient",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
                 return_value=mock_client,
             ),
         ):
@@ -331,11 +335,11 @@ class TestTokenExchangeStrategy:
 
         with (
             patch(
-                "aas_mcp_server.backend_auth.get_access_token",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
                 return_value=mock_upstream,
             ),
             patch(
-                "aas_mcp_server.backend_auth.httpx2.AsyncClient",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
                 return_value=mock_client,
             ) as mock_client_cls,
         ):
@@ -375,11 +379,11 @@ class TestTokenExchangeStrategy:
 
         with (
             patch(
-                "aas_mcp_server.backend_auth.get_access_token",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
                 return_value=mock_upstream,
             ),
             patch(
-                "aas_mcp_server.backend_auth.httpx2.AsyncClient",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
                 return_value=mock_client,
             ),
         ):
@@ -427,7 +431,7 @@ class TestTokenExchangeStrategy:
         upstream_b.token = "user-B-token"
 
         with patch(
-            "aas_mcp_server.backend_auth.httpx2.AsyncClient", return_value=mock_client
+            "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient", return_value=mock_client
         ):
             strategy = TokenExchangeStrategy(
                 token_endpoint="https://idp.example.com/oauth/token",
@@ -438,16 +442,16 @@ class TestTokenExchangeStrategy:
             )
 
             with patch(
-                "aas_mcp_server.backend_auth.get_access_token", return_value=upstream_a
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token", return_value=upstream_a
             ):
                 a_token = await strategy.get_token()
             with patch(
-                "aas_mcp_server.backend_auth.get_access_token", return_value=upstream_b
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token", return_value=upstream_b
             ):
                 b_token = await strategy.get_token()
             # Now user A comes back — should hit the cache, not the IdP.
             with patch(
-                "aas_mcp_server.backend_auth.get_access_token", return_value=upstream_a
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token", return_value=upstream_a
             ):
                 a_token_again = await strategy.get_token()
 
@@ -484,7 +488,7 @@ class TestTokenExchangeStrategy:
         mock_client.post = AsyncMock(side_effect=post)
 
         with patch(
-            "aas_mcp_server.backend_auth.httpx2.AsyncClient", return_value=mock_client
+            "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient", return_value=mock_client
         ):
             strategy = TokenExchangeStrategy(
                 token_endpoint="https://idp.example.com/oauth/token",
@@ -494,11 +498,11 @@ class TestTokenExchangeStrategy:
                 scope=None,
             )
             with patch(
-                "aas_mcp_server.backend_auth.get_access_token", return_value=upstream_a
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token", return_value=upstream_a
             ):
                 a_token = await strategy.get_token()
             with patch(
-                "aas_mcp_server.backend_auth.get_access_token", return_value=upstream_b
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token", return_value=upstream_b
             ):
                 b_token = await strategy.get_token()
 
@@ -532,11 +536,11 @@ class TestTokenExchangeStrategy:
 
         with (
             patch(
-                "aas_mcp_server.backend_auth.get_access_token",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
                 return_value=mock_upstream,
             ),
             patch(
-                "aas_mcp_server.backend_auth.httpx2.AsyncClient",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
                 return_value=mock_client,
             ),
         ):
@@ -584,11 +588,11 @@ class TestTokenExchangeStrategy:
 
         with (
             patch(
-                "aas_mcp_server.backend_auth.get_access_token",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
                 return_value=mock_upstream,
             ),
             patch(
-                "aas_mcp_server.backend_auth.httpx2.AsyncClient",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
                 return_value=mock_client,
             ),
         ):
@@ -635,7 +639,7 @@ class TestClientCredentialsStrategy:
         )
 
         with patch(
-            "aas_mcp_server.backend_auth.httpx2.AsyncClient", return_value=mock_client
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient", return_value=mock_client
         ):
             strategy = ClientCredentialsStrategy(
                 token_endpoint="https://idp.example.com/oauth/token",
@@ -658,13 +662,14 @@ class TestClientCredentialsStrategy:
             {"access_token": "svc-token", "expires_in": 3600}
         )
 
-        # Intentionally do NOT patch get_access_token — this strategy must not call it.
+        # Patch get_access_token in the token_exchange module (the only module that uses it)
+        # and verify ClientCredentialsStrategy never calls it.
         with (
             patch(
-                "aas_mcp_server.backend_auth.get_access_token"
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token"
             ) as spy_get_access_token,
             patch(
-                "aas_mcp_server.backend_auth.httpx2.AsyncClient",
+                "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient",
                 return_value=mock_client,
             ),
         ):
@@ -687,7 +692,7 @@ class TestClientCredentialsStrategy:
             {"access_token": "scoped-token", "expires_in": 3600}
         )
         with patch(
-            "aas_mcp_server.backend_auth.httpx2.AsyncClient", return_value=mock_client
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient", return_value=mock_client
         ):
             strategy = ClientCredentialsStrategy(
                 token_endpoint="https://idp.example.com/oauth/token",
@@ -708,7 +713,7 @@ class TestClientCredentialsStrategy:
             {"access_token": "token", "expires_in": 3600}
         )
         with patch(
-            "aas_mcp_server.backend_auth.httpx2.AsyncClient", return_value=mock_client
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient", return_value=mock_client
         ):
             strategy = ClientCredentialsStrategy(
                 token_endpoint="https://idp.example.com/oauth/token",
@@ -729,7 +734,7 @@ class TestClientCredentialsStrategy:
             {"access_token": "aud-token", "expires_in": 3600}
         )
         with patch(
-            "aas_mcp_server.backend_auth.httpx2.AsyncClient", return_value=mock_client
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient", return_value=mock_client
         ):
             strategy = ClientCredentialsStrategy(
                 token_endpoint="https://idp.example.com/oauth/token",
@@ -750,7 +755,7 @@ class TestClientCredentialsStrategy:
             {"access_token": "token", "expires_in": 3600}
         )
         with patch(
-            "aas_mcp_server.backend_auth.httpx2.AsyncClient", return_value=mock_client
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient", return_value=mock_client
         ):
             strategy = ClientCredentialsStrategy(
                 token_endpoint="https://idp.example.com/oauth/token",
@@ -771,7 +776,7 @@ class TestClientCredentialsStrategy:
             {"access_token": "cached-token", "expires_in": 3600}
         )
         with patch(
-            "aas_mcp_server.backend_auth.httpx2.AsyncClient", return_value=mock_client
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient", return_value=mock_client
         ):
             strategy = ClientCredentialsStrategy(
                 token_endpoint="https://idp.example.com/oauth/token",
@@ -793,7 +798,7 @@ class TestClientCredentialsStrategy:
             {"access_token": "token-1", "expires_in": 3600}
         )
         with patch(
-            "aas_mcp_server.backend_auth.httpx2.AsyncClient", return_value=mock_client
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient", return_value=mock_client
         ):
             strategy = ClientCredentialsStrategy(
                 token_endpoint="https://idp.example.com/oauth/token",
@@ -825,7 +830,7 @@ class TestClientCredentialsStrategy:
             {"access_token": "coalesced-token", "expires_in": 3600}
         )
         with patch(
-            "aas_mcp_server.backend_auth.httpx2.AsyncClient", return_value=mock_client
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient", return_value=mock_client
         ):
             strategy = ClientCredentialsStrategy(
                 token_endpoint="https://idp.example.com/oauth/token",
@@ -844,7 +849,7 @@ class TestClientCredentialsStrategy:
         """When the response has no `expires_in`, strategy still caches (using default lifetime)."""
         mock_client, _ = self._make_mock_client({"access_token": "no-expiry-token"})
         with patch(
-            "aas_mcp_server.backend_auth.httpx2.AsyncClient", return_value=mock_client
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient", return_value=mock_client
         ):
             strategy = ClientCredentialsStrategy(
                 token_endpoint="https://idp.example.com/oauth/token",
@@ -880,7 +885,7 @@ class TestClientCredentialsStrategy:
         mock_client.post = AsyncMock(return_value=mock_response)
 
         with patch(
-            "aas_mcp_server.backend_auth.httpx2.AsyncClient", return_value=mock_client
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient", return_value=mock_client
         ):
             strategy = ClientCredentialsStrategy(
                 token_endpoint="https://idp.example.com/oauth/token",
@@ -897,7 +902,7 @@ class TestClientCredentialsStrategy:
         """A 200 response without access_token raises RuntimeError."""
         mock_client, _ = self._make_mock_client({"token_type": "Bearer"})
         with patch(
-            "aas_mcp_server.backend_auth.httpx2.AsyncClient", return_value=mock_client
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient", return_value=mock_client
         ):
             strategy = ClientCredentialsStrategy(
                 token_endpoint="https://idp.example.com/oauth/token",
@@ -925,7 +930,7 @@ class TestClientCredentialsStrategy:
         mock_client.post = AsyncMock(return_value=mock_response)
 
         with patch(
-            "aas_mcp_server.backend_auth.httpx2.AsyncClient", return_value=mock_client
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient", return_value=mock_client
         ):
             strategy = ClientCredentialsStrategy(
                 token_endpoint="https://idp.example.com/oauth/token",
@@ -948,7 +953,7 @@ class TestClientCredentialsStrategy:
         )
 
         with patch(
-            "aas_mcp_server.backend_auth.httpx2.AsyncClient", return_value=mock_client
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient", return_value=mock_client
         ):
             strategy = ClientCredentialsStrategy(
                 token_endpoint="https://idp.example.com/oauth/token",
@@ -967,7 +972,7 @@ class TestClientCredentialsStrategy:
             {"access_token": "token", "expires_in": 3600}
         )
         with patch(
-            "aas_mcp_server.backend_auth.httpx2.AsyncClient", return_value=mock_client
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient", return_value=mock_client
         ) as mock_cls:
             strategy = ClientCredentialsStrategy(
                 token_endpoint="https://idp.example.com/oauth/token",
@@ -994,7 +999,7 @@ class TestClientCredentialsStrategyClose:
     @pytest.mark.asyncio
     async def test_aclose_closes_http_client(self):
         """aclose() closes the underlying httpx2.AsyncClient."""
-        with patch("aas_mcp_server.backend_auth.httpx2.AsyncClient") as mock_cls:
+        with patch("aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient") as mock_cls:
             mock_client = AsyncMock()
             mock_cls.return_value = mock_client
 
@@ -1012,7 +1017,7 @@ class TestClientCredentialsStrategyClose:
     @pytest.mark.asyncio
     async def test_strategy_usable_as_async_context_manager(self):
         """Async context manager exit calls aclose()."""
-        with patch("aas_mcp_server.backend_auth.httpx2.AsyncClient") as mock_cls:
+        with patch("aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient") as mock_cls:
             mock_client = AsyncMock()
             mock_cls.return_value = mock_client
 
@@ -1062,13 +1067,16 @@ class TestBuildBackendTokenProvider:
         ENV_BACKEND_AUTH_AUDIENCE: "backend-client-id",
         ENV_BACKEND_AUTH_TOKEN_ENDPOINT: "https://idp.example.com/oauth/token",
     }, clear=True)
-    def test_audience_with_client_creds_auto_selects_token_exchange(self, caplog):
-        """Probe chain: CLIENT_ID + CLIENT_SECRET + AUDIENCE → auto-selects token_exchange."""
-        import logging
-        with caplog.at_level(logging.INFO, logger="aas_mcp_server.backend_auth"):
-            provider = build_backend_token_provider()
-        assert isinstance(provider, TokenExchangeStrategy)
-        assert "auto-selected token_exchange" in caplog.text
+    def test_credentials_without_explicit_strategy_raises(self):
+        """CLIENT_ID + CLIENT_SECRET without BACKEND_AUTH_STRATEGY → ValueError.
+
+        Regression: previously, the probe used BACKEND_AUTH_AUDIENCE as a discriminator
+        between token_exchange (with audience) and client_credentials (without), but
+        audience is also valid for client_credentials. The new behaviour requires the
+        operator to set BACKEND_AUTH_STRATEGY explicitly.
+        """
+        with pytest.raises(ValueError, match="BACKEND_AUTH_STRATEGY"):
+            build_backend_token_provider()
 
     @patch.dict(
         os.environ,
@@ -1097,7 +1105,7 @@ class TestBuildBackendTokenProvider:
         with pytest.raises(ValueError, match="BACKEND_AUTH_STRATEGY"):
             build_backend_token_provider()
 
-    @patch("aas_mcp_server.backend_auth.httpx2.get")
+    @patch("aas_mcp_server.backend_auth._config.httpx2.get")
     @patch.dict(os.environ, {
         ENV_BACKEND_AUTH_STRATEGY: BACKEND_STRATEGY_TOKEN_EXCHANGE,
         ENV_BACKEND_AUTH_AUDIENCE: "backend-client-id",
@@ -1216,7 +1224,7 @@ class TestBuildBackendTokenProvider:
         with pytest.raises(ValueError, match="BACKEND_AUTH_TOKEN_ENDPOINT"):
             build_backend_token_provider()
 
-    @patch("aas_mcp_server.backend_auth.httpx2.get")
+    @patch("aas_mcp_server.backend_auth._config.httpx2.get")
     @patch.dict(
         os.environ,
         {
@@ -1242,12 +1250,15 @@ class TestBuildBackendTokenProvider:
         ENV_BACKEND_AUTH_CLIENT_ID: "svc-cid",
         ENV_BACKEND_AUTH_CLIENT_SECRET: "svc-csec",
     }, clear=True)
-    def test_client_credentials_auto_selected_without_explicit_strategy(self):
-        """Probe chain: CLIENT_ID + CLIENT_SECRET, no audience → client_credentials without explicit strategy."""
-        provider = build_backend_token_provider()
-        assert isinstance(provider, ClientCredentialsStrategy)
-        assert provider.token_endpoint == "https://idp.example.com/oauth/token"
-        assert provider.client_id == "svc-cid"
+    def test_client_id_and_secret_without_strategy_raises(self):
+        """CLIENT_ID + CLIENT_SECRET, no BACKEND_AUTH_STRATEGY → ValueError.
+
+        Regression: old behaviour silently selected client_credentials when no
+        audience was set. New behaviour requires explicit BACKEND_AUTH_STRATEGY so
+        there is no ambiguity (client_credentials and token_exchange both accept audience).
+        """
+        with pytest.raises(ValueError, match="BACKEND_AUTH_STRATEGY"):
+            build_backend_token_provider()
 
     @patch.dict(os.environ, {}, clear=True)
     def test_no_env_vars_returns_forward(self):
@@ -1261,18 +1272,15 @@ class TestBuildBackendTokenProvider:
         ENV_OAUTH_CLIENT_ID: "mcp-client-id",
         ENV_OAUTH_CLIENT_SECRET: "mcp-secret",
     }, clear=True)
-    def test_legacy_audience_plus_oauth_creds_auto_selects_token_exchange(self, caplog):
-        """Backward compat: AUDIENCE + OAUTH_CLIENT_ID/SECRET → token_exchange with deprecation warning.
+    def test_client_credentials_with_audience_requires_explicit_strategy(self):
+        """AUDIENCE present with OAUTH_CLIENT_ID/SECRET but no explicit strategy → forward.
 
-        Old deployments set BACKEND_AUTH_AUDIENCE and relied on OAUTH_* for the credentials.
-        This path is preserved but deprecated; a warning directs operators to migrate.
+        OAUTH_* vars are inbound MCP credentials, not backend credentials, so they do
+        not trigger the missing-strategy error. BACKEND_AUTH_AUDIENCE alone is not
+        enough to require an explicit strategy. The result is forward (the default).
         """
-        import logging
-        with caplog.at_level(logging.WARNING, logger="aas_mcp_server.backend_auth"):
-            provider = build_backend_token_provider()
-        assert isinstance(provider, TokenExchangeStrategy)
-        assert provider.client_id == "mcp-client-id"
-        assert "deprecated" in caplog.text.lower()
+        provider = build_backend_token_provider()
+        assert isinstance(provider, ForwardStrategy)
 
     @patch.dict(os.environ, {
         ENV_BACKEND_AUTH_AUDIENCE: "backend-client-id",
@@ -1280,17 +1288,25 @@ class TestBuildBackendTokenProvider:
         ENV_OAUTH_CLIENT_ID: "mcp-client-id",
         ENV_OAUTH_CLIENT_SECRET: "mcp-secret",
     }, clear=True)
-    def test_legacy_audience_does_not_select_client_credentials(self):
-        """AUDIENCE + OAUTH_* routes to token_exchange, not client_credentials."""
+    def test_audience_plus_oauth_creds_no_longer_selects_token_exchange(self):
+        """Regression: AUDIENCE + OAUTH_CLIENT_ID/SECRET no longer auto-selects token_exchange.
+
+        The legacy probe path that treated OAUTH_* as backend credentials and audience as
+        a token_exchange discriminator has been removed. Operators must set
+        BACKEND_AUTH_STRATEGY=token_exchange explicitly.
+        """
         provider = build_backend_token_provider()
-        assert isinstance(provider, TokenExchangeStrategy)
-        assert not isinstance(provider, ClientCredentialsStrategy)
+        assert not isinstance(provider, TokenExchangeStrategy)
 
 class TestProbeChain:
     """Unit tests for the _probe_strategy() auto-detection logic.
 
-    Covers every branch of the probe order:
-      explicit > client_id+secret+audience > client_id+secret > forward (default)
+    Resolution order:
+      1. BACKEND_AUTH_STRATEGY set explicitly → use it.
+      2. BACKEND_AUTH_CLIENT_ID + BACKEND_AUTH_CLIENT_SECRET set, no explicit
+         strategy → raise ValueError (ambiguous: could be client_credentials or
+         token_exchange, and audience alone is not a reliable discriminator).
+      3. Nothing configured → forward (shared-IdP default).
     """
 
     def test_no_env_vars_selects_forward(self):
@@ -1299,24 +1315,36 @@ class TestProbeChain:
         with patch.dict(os.environ, {}, clear=True):
             assert _probe_strategy() == BACKEND_STRATEGY_FORWARD
 
-    def test_client_id_and_secret_selects_client_credentials(self):
-        """CLIENT_ID + CLIENT_SECRET, no audience → client_credentials."""
+    def test_client_id_and_secret_without_strategy_raises(self):
+        """CLIENT_ID + CLIENT_SECRET, no BACKEND_AUTH_STRATEGY → ValueError.
+
+        Regression: old code auto-selected client_credentials when no audience was set
+        and token_exchange when audience was present. Since audience is optional for
+        client_credentials too, this discriminator was ambiguous. Require explicit strategy.
+        """
         from aas_mcp_server.backend_auth import _probe_strategy
         with patch.dict(os.environ, {
             ENV_BACKEND_AUTH_CLIENT_ID: "svc-cid",
             ENV_BACKEND_AUTH_CLIENT_SECRET: "svc-sec",
         }, clear=True):
-            assert _probe_strategy() == BACKEND_STRATEGY_CLIENT_CREDENTIALS
+            with pytest.raises(ValueError, match="BACKEND_AUTH_STRATEGY"):
+                _probe_strategy()
 
-    def test_client_id_secret_and_audience_selects_token_exchange(self):
-        """CLIENT_ID + CLIENT_SECRET + AUDIENCE → token_exchange."""
+    def test_client_id_secret_and_audience_without_strategy_raises(self):
+        """CLIENT_ID + CLIENT_SECRET + AUDIENCE, no BACKEND_AUTH_STRATEGY → ValueError.
+
+        Regression: old code treated presence of BACKEND_AUTH_AUDIENCE as a discriminator
+        for token_exchange. Since audience is now also valid for client_credentials, the
+        probe no longer uses it as a discriminator; explicit BACKEND_AUTH_STRATEGY required.
+        """
         from aas_mcp_server.backend_auth import _probe_strategy
         with patch.dict(os.environ, {
             ENV_BACKEND_AUTH_CLIENT_ID: "svc-cid",
             ENV_BACKEND_AUTH_CLIENT_SECRET: "svc-sec",
             ENV_BACKEND_AUTH_AUDIENCE: "https://aas.example.com",
         }, clear=True):
-            assert _probe_strategy() == BACKEND_STRATEGY_TOKEN_EXCHANGE
+            with pytest.raises(ValueError, match="BACKEND_AUTH_STRATEGY"):
+                _probe_strategy()
 
     def test_audience_alone_falls_through_to_forward(self):
         """AUDIENCE set but no CLIENT_ID/SECRET → not enough signal → forward."""
@@ -1327,7 +1355,7 @@ class TestProbeChain:
             assert _probe_strategy() == BACKEND_STRATEGY_FORWARD
 
     def test_explicit_strategy_overrides_probe(self):
-        """BACKEND_AUTH_STRATEGY always wins over probe, even when creds suggest otherwise."""
+        """BACKEND_AUTH_STRATEGY always wins, even when creds are present."""
         from aas_mcp_server.backend_auth import _probe_strategy
         with patch.dict(os.environ, {
             ENV_BACKEND_AUTH_STRATEGY: BACKEND_STRATEGY_FORWARD,
@@ -1335,7 +1363,6 @@ class TestProbeChain:
             ENV_BACKEND_AUTH_CLIENT_SECRET: "svc-sec",
             ENV_BACKEND_AUTH_AUDIENCE: "https://aas.example.com",
         }, clear=True):
-            # creds+audience would suggest token_exchange, but explicit wins
             assert _probe_strategy() == BACKEND_STRATEGY_FORWARD
 
     def test_explicit_none_strategy_not_auto_selected(self):
@@ -1359,20 +1386,21 @@ class TestProbeChain:
         }, clear=True):
             assert _probe_strategy() == BACKEND_STRATEGY_FORWARD
 
-    def test_probe_logs_auto_selection_reason(self, caplog):
-        """Probe logs which strategy was auto-selected and why (INFO level)."""
-        import logging
+    def test_missing_strategy_error_message_names_valid_strategies(self, caplog):
+        """The ValueError raised when creds are present without a strategy names valid options."""
         from aas_mcp_server.backend_auth import _probe_strategy
         with patch.dict(os.environ, {
             ENV_BACKEND_AUTH_CLIENT_ID: "svc-cid",
             ENV_BACKEND_AUTH_CLIENT_SECRET: "svc-sec",
-            ENV_BACKEND_AUTH_AUDIENCE: "https://aas.example.com",
         }, clear=True):
-            with caplog.at_level(logging.INFO, logger="aas_mcp_server.backend_auth"):
+            with pytest.raises(ValueError) as exc_info:
                 _probe_strategy()
-        assert "auto-selected token_exchange" in caplog.text
+        msg = str(exc_info.value)
+        assert "BACKEND_AUTH_STRATEGY" in msg
+        assert "client_credentials" in msg
+        assert "token_exchange" in msg
 
-    def test_probe_logs_explicit_override(self, caplog):
+    def test_probe_logs_explicit_strategy_at_debug(self, caplog):
         """Explicit BACKEND_AUTH_STRATEGY is logged at DEBUG level."""
         import logging
         from aas_mcp_server.backend_auth import _probe_strategy
@@ -1381,7 +1409,8 @@ class TestProbeChain:
         }, clear=True):
             with caplog.at_level(logging.DEBUG, logger="aas_mcp_server.backend_auth"):
                 _probe_strategy()
-        assert "skipping auto-detection" in caplog.text
+        assert "BACKEND_AUTH_STRATEGY" in caplog.text
+        assert BACKEND_STRATEGY_NONE in caplog.text
 
     def test_partial_credentials_only_client_id_emits_warning(self, caplog):
         """When only CLIENT_ID is set (no SECRET), a warning is logged and forward is returned."""
@@ -1409,45 +1438,22 @@ class TestProbeChain:
         assert "BACKEND_AUTH_CLIENT_ID" in caplog.text
         assert "missing" in caplog.text
 
-    def test_legacy_audience_plus_oauth_creds_selects_token_exchange_with_warning(self, caplog):
-        """Legacy: BACKEND_AUTH_AUDIENCE + OAUTH_CLIENT_ID/SECRET auto-selects token_exchange.
+    def test_audience_plus_oauth_creds_no_longer_selects_token_exchange(self):
+        """Regression: AUDIENCE + OAUTH_CLIENT_ID/SECRET does NOT auto-select token_exchange.
 
-        This preserves backward compatibility for deployments that set audience with
-        OAUTH_* credentials. A deprecation warning is emitted to prompt migration.
+        The legacy probe path that used OAUTH_* as backend credentials and audience as the
+        discriminator has been removed. Only BACKEND_AUTH_CLIENT_ID/SECRET trigger the
+        missing-strategy error; OAUTH_* are inbound credentials and are ignored here.
         """
-        import logging
         from aas_mcp_server.backend_auth import _probe_strategy
         with patch.dict(os.environ, {
             ENV_BACKEND_AUTH_AUDIENCE: "backend-client-id",
             ENV_OAUTH_CLIENT_ID: "mcp-client-id",
             ENV_OAUTH_CLIENT_SECRET: "mcp-secret",
         }, clear=True):
-            with caplog.at_level(logging.WARNING, logger="aas_mcp_server.backend_auth"):
-                result = _probe_strategy()
-        assert result == BACKEND_STRATEGY_TOKEN_EXCHANGE
-        assert "deprecated" in caplog.text.lower()
-
-    def test_audience_alone_without_oauth_creds_falls_through_to_forward(self):
-        """AUDIENCE set but no CLIENT_ID/SECRET or OAUTH_* → forward (not enough for legacy path)."""
-        from aas_mcp_server.backend_auth import _probe_strategy
-        with patch.dict(os.environ, {
-            ENV_BACKEND_AUTH_AUDIENCE: "https://aas.example.com",
-        }, clear=True):
-            assert _probe_strategy() == BACKEND_STRATEGY_FORWARD
-
-    def test_legacy_audience_does_not_select_client_credentials(self, caplog):
-        """AUDIENCE + OAUTH_* routes to token_exchange, not client_credentials."""
-        import logging
-        from aas_mcp_server.backend_auth import _probe_strategy
-        with patch.dict(os.environ, {
-            ENV_BACKEND_AUTH_AUDIENCE: "backend-client-id",
-            ENV_OAUTH_CLIENT_ID: "mcp-client-id",
-            ENV_OAUTH_CLIENT_SECRET: "mcp-secret",
-        }, clear=True):
-            with caplog.at_level(logging.WARNING, logger="aas_mcp_server.backend_auth"):
-                result = _probe_strategy()
-        assert result == BACKEND_STRATEGY_TOKEN_EXCHANGE
-        assert result != BACKEND_STRATEGY_CLIENT_CREDENTIALS
+            result = _probe_strategy()
+        assert result == BACKEND_STRATEGY_FORWARD
+        assert result != BACKEND_STRATEGY_TOKEN_EXCHANGE
 
 
 # ---------------------------------------------------------------------------
@@ -1644,7 +1650,7 @@ class TestTokenExchangeStrategyClose:
     @pytest.mark.asyncio
     async def test_aclose_closes_http_client(self):
         """aclose() must close the underlying httpx2.AsyncClient."""
-        with patch("aas_mcp_server.backend_auth.httpx2.AsyncClient") as mock_cls:
+        with patch("aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient") as mock_cls:
             mock_client = AsyncMock()
             mock_cls.return_value = mock_client
 
@@ -1662,7 +1668,7 @@ class TestTokenExchangeStrategyClose:
     @pytest.mark.asyncio
     async def test_strategy_usable_as_async_context_manager(self):
         """TokenExchangeStrategy can be used as an async context manager; __aexit__ calls aclose()."""
-        with patch("aas_mcp_server.backend_auth.httpx2.AsyncClient") as mock_cls:
+        with patch("aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient") as mock_cls:
             mock_client = AsyncMock()
             mock_cls.return_value = mock_client
 
@@ -1684,7 +1690,7 @@ class TestTokenExchangeStrategyClose:
 
 
 class TestDiscoverTokenEndpoint:
-    @patch("aas_mcp_server.backend_auth.httpx2.get")
+    @patch("aas_mcp_server.backend_auth._config.httpx2.get")
     def test_success_returns_token_endpoint(self, mock_get):
         """Returns token_endpoint from the OIDC discovery document."""
         mock_get.return_value.raise_for_status = lambda: None
@@ -1698,7 +1704,7 @@ class TestDiscoverTokenEndpoint:
             "https://idp.example.com/.well-known/openid-configuration", timeout=5.0
         )
 
-    @patch("aas_mcp_server.backend_auth.httpx2.get")
+    @patch("aas_mcp_server.backend_auth._config.httpx2.get")
     def test_strips_trailing_slash_from_issuer(self, mock_get):
         """Trailing slash on issuer URL is normalised before constructing discovery URL."""
         mock_get.return_value.raise_for_status = lambda: None
@@ -1710,7 +1716,7 @@ class TestDiscoverTokenEndpoint:
             "https://idp.example.com/.well-known/openid-configuration", timeout=5.0
         )
 
-    @patch("aas_mcp_server.backend_auth.httpx2.get")
+    @patch("aas_mcp_server.backend_auth._config.httpx2.get")
     def test_strips_existing_openid_configuration_suffix(self, mock_get):
         """Issuer URL that already ends with /.well-known/openid-configuration is normalised."""
         mock_get.return_value.raise_for_status = lambda: None
@@ -1724,7 +1730,7 @@ class TestDiscoverTokenEndpoint:
             "https://idp.example.com/.well-known/openid-configuration", timeout=5.0
         )
 
-    @patch("aas_mcp_server.backend_auth.httpx2.get")
+    @patch("aas_mcp_server.backend_auth._config.httpx2.get")
     def test_non_standard_path_ending_openid_configuration_not_corrupted(
         self, mock_get
     ):
@@ -1744,7 +1750,7 @@ class TestDiscoverTokenEndpoint:
             == "https://idp.example.com/auth/.well-known/openid-configuration"
         )
 
-    @patch("aas_mcp_server.backend_auth.httpx2.get")
+    @patch("aas_mcp_server.backend_auth._config.httpx2.get")
     def test_raises_on_http_status_error(self, mock_get):
         """Non-2xx HTTP response raises ValueError with actionable message."""
         import httpx2 as _httpx
@@ -1757,7 +1763,7 @@ class TestDiscoverTokenEndpoint:
         with pytest.raises(ValueError, match="BACKEND_AUTH_TOKEN_ENDPOINT"):
             _discover_token_endpoint("https://idp.example.com")
 
-    @patch("aas_mcp_server.backend_auth.httpx2.get")
+    @patch("aas_mcp_server.backend_auth._config.httpx2.get")
     def test_raises_on_request_error(self, mock_get):
         """Network / timeout error raises ValueError directing operator to explicit config."""
         import httpx2 as _httpx
@@ -1766,7 +1772,7 @@ class TestDiscoverTokenEndpoint:
         with pytest.raises(ValueError, match="BACKEND_AUTH_TOKEN_ENDPOINT"):
             _discover_token_endpoint("https://idp.example.com")
 
-    @patch("aas_mcp_server.backend_auth.httpx2.get")
+    @patch("aas_mcp_server.backend_auth._config.httpx2.get")
     def test_raises_when_token_endpoint_missing_from_metadata(self, mock_get):
         """Discovery document without token_endpoint raises ValueError."""
         mock_get.return_value.raise_for_status = lambda: None
@@ -1902,11 +1908,11 @@ class TestStrategiesDoNotLeakRawEndpoint:
 
         with (
             patch(
-                "aas_mcp_server.backend_auth.get_access_token",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
                 return_value=mock_upstream,
             ),
             patch(
-                "aas_mcp_server.backend_auth.httpx2.AsyncClient",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
                 return_value=mock_client,
             ),
         ):
@@ -1932,11 +1938,11 @@ class TestStrategiesDoNotLeakRawEndpoint:
         caplog.set_level(logging.DEBUG, logger="aas_mcp_server.backend_auth")
         with (
             patch(
-                "aas_mcp_server.backend_auth.get_access_token",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
                 return_value=mock_upstream,
             ),
             patch(
-                "aas_mcp_server.backend_auth.httpx2.AsyncClient",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
                 return_value=mock_client,
             ),
         ):
@@ -1955,7 +1961,7 @@ class TestStrategiesDoNotLeakRawEndpoint:
         )
 
         with patch(
-            "aas_mcp_server.backend_auth.httpx2.AsyncClient", return_value=mock_client
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient", return_value=mock_client
         ):
             strategy = self._client_credentials()
             with pytest.raises(RuntimeError) as exc_info:
@@ -1980,7 +1986,7 @@ class TestStrategiesDoNotLeakRawEndpoint:
 
         caplog.set_level(logging.DEBUG, logger="aas_mcp_server.backend_auth")
         with patch(
-            "aas_mcp_server.backend_auth.httpx2.AsyncClient", return_value=mock_client
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient", return_value=mock_client
         ):
             assert await self._client_credentials().get_token() == "svc-token"
 

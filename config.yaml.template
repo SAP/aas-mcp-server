@@ -279,26 +279,34 @@ components:
 #
 # Controls how the MCP server authenticates to the AAS backend API.
 #
-# BACKEND_AUTH_STRATEGY (Optional, default: forward)
-#   Which strategy to use for backend calls:
-#     forward        - Forward the upstream user token as-is. Default when
-#                      BACKEND_AUTH_AUDIENCE is not set. Works when the
-#                      backend accepts the same token the user authenticated
-#                      with (same IdP, same audience).
-#     token_exchange - RFC 8693 token exchange. Trades the user's upstream
-#                      token for a backend-scoped token. Preserves user
-#                      identity (sub claim). Auto-selected when
-#                      BACKEND_AUTH_AUDIENCE is set.
-#     none           - No Authorization header. For public backends or
-#                      backends using other auth (e.g. mTLS).
+# BACKEND_AUTH_STRATEGY (Required when credentials are configured; default: forward)
+#   Which strategy to use for backend calls. Must be set explicitly when
+#   BACKEND_AUTH_CLIENT_ID and BACKEND_AUTH_CLIENT_SECRET are configured —
+#   the server refuses to start if credentials are present without an explicit
+#   strategy (prevents silent misconfiguration).
 #
-# BACKEND_AUTH_AUDIENCE (Optional)
-#   OAuth client ID of the AAS backend application. When set, auto-selects
-#   token_exchange strategy. The issued token will have aud == this value.
+#     forward            - Forward the upstream user token as-is. Default
+#                          when no credentials are configured. Works when the
+#                          backend accepts the same token the user authenticated
+#                          with (same IdP, same audience).
+#     token_exchange     - RFC 8693 token exchange. Trades the user's upstream
+#                          token for a backend-scoped token. Preserves user
+#                          identity (sub claim). Requires BACKEND_AUTH_AUDIENCE.
+#     client_credentials - RFC 6749 §4.4 client credentials grant. Fetches a
+#                          machine-to-machine token; no user context propagated.
+#                          BACKEND_AUTH_AUDIENCE is optional (required by some
+#                          IdPs such as Auth0 and SAP IAS).
+#     none               - No Authorization header. For public backends or
+#                          backends using other auth (e.g. mTLS). Must always
+#                          be set explicitly.
+#
+# BACKEND_AUTH_AUDIENCE (Conditional)
+#   Required for token_exchange: set to the OAuth client ID of the AAS backend.
+#   Optional for client_credentials: include only if your IdP requires it.
 #   Example: -e BACKEND_AUTH_AUDIENCE=my-aas-backend-client-id
 #
 # BACKEND_AUTH_TOKEN_ENDPOINT (Optional)
-#   Full URL of the token endpoint for token exchange.
+#   Full URL of the token endpoint for token exchange or client credentials.
 #   When not set, the endpoint is discovered automatically from the OIDC
 #   metadata document at <OAUTH_ISSUER_URL>/.well-known/openid-configuration.
 #   Set explicitly when the discovery document is unreachable or when the
@@ -306,13 +314,13 @@ components:
 #   Example: -e BACKEND_AUTH_TOKEN_ENDPOINT=https://idp.example.com/realms/myrealm/protocol/openid-connect/token
 #
 # BACKEND_AUTH_SCOPE (Optional)
-#   Space-separated scopes to request in the token exchange.
+#   Space-separated scopes to request in the token exchange or client credentials grant.
 #   Example: -e BACKEND_AUTH_SCOPE="aas.read aas.write"
 #
 # BACKEND_AUTH_CLIENT_ID (Optional, default: OAUTH_CLIENT_ID)
-#   Client ID for authenticating the token exchange request.
-#   Set only if the MCP server uses a different client for backend token
-#   exchange than for user authentication.
+#   Client ID for authenticating token exchange or client credentials requests.
+#   Set only if the MCP server uses a different client for backend auth
+#   than for user authentication (OAUTH_CLIENT_ID).
 #
 # BACKEND_AUTH_CLIENT_SECRET (Optional, default: OAUTH_CLIENT_SECRET)
 #   Client secret for BACKEND_AUTH_CLIENT_ID.
@@ -350,12 +358,17 @@ components:
 #     -e OAUTH_AUDIENCE=cf4b45a9-02ba-4f17-ab95-f677b0196afa \
 #     -e OAUTH_SERVER_BASE_URL=http://localhost:8000 \
 #     -e OAUTH_JWT_SIGNING_KEY=your-stable-signing-secret \
+#     -e BACKEND_AUTH_STRATEGY=token_exchange \
 #     -e BACKEND_AUTH_AUDIENCE=your-aas-backend-client-id \
 #     -p 8000:8000 \
 #     aas-mcp-server
 #
 # BACKEND_AUTH_TOKEN_ENDPOINT is discovered automatically from OIDC metadata when not set.
 # Set it explicitly when the backend uses a different IdP.
+#
+# Note: BACKEND_AUTH_STRATEGY is required when credentials are configured.
+# BACKEND_AUTH_CLIENT_ID and BACKEND_AUTH_CLIENT_SECRET fall back to OAUTH_CLIENT_ID
+# and OAUTH_CLIENT_SECRET when not set separately.
 #
 # =============================================================================
 # IdP application registration checklist

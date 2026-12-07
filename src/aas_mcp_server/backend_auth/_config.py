@@ -1,0 +1,232 @@
+# SPDX-FileCopyrightText: 2026 SAP SE or an SAP affiliate company and aas-mcp-server contributors
+# SPDX-License-Identifier: Apache-2.0
+
+import logging
+import os
+from dataclasses import dataclass
+
+import httpx2
+
+from aas_mcp_server.constants import (
+    ENV_BACKEND_AUTH_CLIENT_ID,
+    ENV_BACKEND_AUTH_CLIENT_SECRET,
+    ENV_BACKEND_AUTH_TOKEN_ENDPOINT,
+    ENV_OAUTH_CLIENT_ID,
+    ENV_OAUTH_CLIENT_SECRET,
+    ENV_OAUTH_ISSUER_URL,
+)
+
+from ._endpoint import _sanitize_endpoint_for_logging
+
+logger = logging.getLogger(__name__)
+
+
+def _discover_token_endpoint(issuer_url: str) -> str:
+    """Discover the token endpoint from the OIDC provider's metadata document.
+
+    Fetches <issuer>/.well-known/openid-configuration and returns the
+    ``token_endpoint`` field, which is mandatory per RFC 8414 / OIDC Discovery.
+
+    Raises ValueError with an actionable message if discovery fails or the
+    field is absent — directing the operator to set BACKEND_AUTH_TOKEN_ENDPOINT.
+    """
+    base = issuer_url.rstrip("/")
+    _well_known = "/.well-known/openid-configuration"
+    if base.endswith(_well_known):
+        base = base[: -len(_well_known)]
+    elif base.endswith("/openid-configuration"):
+        base = base[: -len("/openid-configuration")]
+    discovery_url = f"{base}/.well-known/openid-configuration"
+
+    try:
+        response = httpx2.get(discovery_url, timeout=5.0)
+        response.raise_for_status()
+    except httpx2.HTTPStatusError as exc:
+        raise ValueError(
+            f"OIDC discovery at {discovery_url} returned HTTP {exc.response.status_code}. "
+            f"Set BACKEND_AUTH_TOKEN_ENDPOINT explicitly to skip discovery."
+        ) from exc
+    except httpx2.RequestError as exc:
+        raise ValueError(
+            f"OIDC discovery request to {discovery_url} failed: {exc}. "
+            f"Check that OAUTH_ISSUER_URL is reachable, or set BACKEND_AUTH_TOKEN_ENDPOINT explicitly."
+        ) from exc
+
+    try:
+        metadata = response.json()
+    except Exception as exc:
+        raise ValueError(
+            f"OIDC discovery at {discovery_url} returned a non-JSON response. "
+            f"Set BACKEND_AUTH_TOKEN_ENDPOINT explicitly to skip discovery."
+        ) from exc
+
+    token_endpoint = metadata.get("token_endpoint")
+    if not token_endpoint:
+        raise ValueError(
+            f"OIDC discovery document at {discovery_url} does not contain a 'token_endpoint' field. "
+            f"Set BACKEND_AUTH_TOKEN_ENDPOINT explicitly."
+        )
+
+    logger.debug(
+        "OIDC discovery: token_endpoint=%s (from %s)",
+        _sanitize_endpoint_for_logging(token_endpoint),
+        discovery_url,
+    )
+    return token_endpoint
+
+
+def _resolve_token_endpoint(strategy_name: str) -> str:
+    """Resolve the token endpoint URL from env vars, falling back to OIDC discovery."""
+    token_endpoint = os.getenv(ENV_BACKEND_AUTH_TOKEN_ENDPOINT, "").strip() or None
+    if token_endpoint:
+        try:
+            _sanitize_endpoint_for_logging(token_endpoint)
+        except ValueError as exc:
+            raise ValueError(
+                f"BACKEND_AUTH_TOKEN_ENDPOINT={token_endpoint!r} is not a valid URL. "
+                "Expected a full URL with scheme and host, e.g. https://idp.example.com/oauth2/token."
+            ) from exc
+        return token_endpoint
+    issuer_url = os.getenv(ENV_OAUTH_ISSUER_URL, "").strip() or None
+    if not issuer_url:
+        raise ValueError(
+            "BACKEND_AUTH_TOKEN_ENDPOINT is not set and OAUTH_ISSUER_URL is also not set. "
+            "Either set BACKEND_AUTH_TOKEN_ENDPOINT explicitly, or set OAUTH_ISSUER_URL "
+            "so the token endpoint can be discovered from the OIDC metadata document."
+        )
+    endpoint = _discover_token_endpoint(issuer_url)
+    logger.debug(
+        "BACKEND_AUTH_TOKEN_ENDPOINT not set — discovered via OIDC metadata: %s",
+        _sanitize_endpoint_for_logging(endpoint),
+    )
+    return endpoint
+
+
+def _resolve_client_credentials(strategy_label: str) -> tuple[str, str]:
+    """Resolve client_id and client_secret from env vars (with OAUTH_* fallbacks)."""
+    client_id = (
+        os.getenv(ENV_BACKEND_AUTH_CLIENT_ID, "").strip()
+        or os.getenv(ENV_OAUTH_CLIENT_ID, "").strip()
+        or None
+    )
+    client_secret = (
+        os.getenv(ENV_BACKEND_AUTH_CLIENT_SECRET, "").strip()
+        or os.getenv(ENV_OAUTH_CLIENT_SECRET, "").strip()
+        or None
+    )
+    if not client_id:
+        raise ValueError(
+            f"{strategy_label} requires a client ID. "
+            "Set BACKEND_AUTH_CLIENT_ID (or OAUTH_CLIENT_ID as fallback)."
+        )
+    if not client_secret:
+        raise ValueError(
+            f"{strategy_label} requires a client secret. "
+            "Set BACKEND_AUTH_CLIENT_SECRET (or OAUTH_CLIENT_SECRET as fallback)."
+        )
+    return client_id, client_secret
+
+
+@dataclass
+class ForwardStrategyConfig:
+    """Configuration for ForwardStrategy (no env vars required)."""
+
+    @classmethod
+    def from_env(cls) -> "ForwardStrategyConfig":
+        return cls()
+
+
+@dataclass
+class NoneStrategyConfig:
+    """Configuration for NoneStrategy (no env vars required)."""
+
+    @classmethod
+    def from_env(cls) -> "NoneStrategyConfig":
+        return cls()
+
+
+@dataclass
+class TokenExchangeConfig:
+    """Configuration for TokenExchangeStrategy, resolved from environment variables."""
+
+    audience: str
+    client_id: str
+    client_secret: str
+    token_endpoint: str
+    scope: str | None
+
+    def __repr__(self) -> str:
+        return (
+            f"TokenExchangeConfig("
+            f"audience={self.audience!r}, "
+            f"client_id={self.client_id!r}, "
+            f"client_secret='[REDACTED]', "
+            f"token_endpoint={self.token_endpoint!r}, "
+            f"scope={self.scope!r}"
+            f")"
+        )
+
+    @classmethod
+    def from_env(cls) -> "TokenExchangeConfig":
+        from aas_mcp_server.constants import (
+            ENV_BACKEND_AUTH_AUDIENCE,
+            ENV_BACKEND_AUTH_SCOPE,
+        )
+
+        audience = os.getenv(ENV_BACKEND_AUTH_AUDIENCE, "").strip() or None
+        if not audience:
+            raise ValueError(
+                "BACKEND_AUTH_AUDIENCE is required when BACKEND_AUTH_STRATEGY=token_exchange. "
+                "Set it to the OAuth client ID of the AAS backend application."
+            )
+        token_endpoint = _resolve_token_endpoint("token_exchange")
+        client_id, client_secret = _resolve_client_credentials("Token exchange")
+        scope = os.getenv(ENV_BACKEND_AUTH_SCOPE, "").strip() or None
+        return cls(
+            audience=audience,
+            client_id=client_id,
+            client_secret=client_secret,
+            token_endpoint=token_endpoint,
+            scope=scope,
+        )
+
+
+@dataclass
+class ClientCredentialsConfig:
+    """Configuration for ClientCredentialsStrategy, resolved from environment variables."""
+
+    client_id: str
+    client_secret: str
+    token_endpoint: str
+    scope: str | None
+    audience: str | None
+
+    def __repr__(self) -> str:
+        return (
+            f"ClientCredentialsConfig("
+            f"client_id={self.client_id!r}, "
+            f"client_secret='[REDACTED]', "
+            f"token_endpoint={self.token_endpoint!r}, "
+            f"scope={self.scope!r}, "
+            f"audience={self.audience!r}"
+            f")"
+        )
+
+    @classmethod
+    def from_env(cls) -> "ClientCredentialsConfig":
+        from aas_mcp_server.constants import (
+            ENV_BACKEND_AUTH_AUDIENCE,
+            ENV_BACKEND_AUTH_SCOPE,
+        )
+
+        token_endpoint = _resolve_token_endpoint("client_credentials")
+        client_id, client_secret = _resolve_client_credentials("Client credentials strategy")
+        scope = os.getenv(ENV_BACKEND_AUTH_SCOPE, "").strip() or None
+        audience = os.getenv(ENV_BACKEND_AUTH_AUDIENCE, "").strip() or None
+        return cls(
+            client_id=client_id,
+            client_secret=client_secret,
+            token_endpoint=token_endpoint,
+            scope=scope,
+            audience=audience,
+        )

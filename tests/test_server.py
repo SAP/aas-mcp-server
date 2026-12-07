@@ -707,7 +707,7 @@ class TestTokenExchangeShutdownLifecycle:
 
         with (
             patch(
-                "aas_mcp_server.backend_auth.httpx2.AsyncClient",
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
                 return_value=mock_http_client,
             ),
             patch(

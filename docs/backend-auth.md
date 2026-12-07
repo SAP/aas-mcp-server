@@ -22,33 +22,40 @@ The strategy is selected automatically from the environment variables you set. Y
 
 ## Strategy selection: how it works
 
-The server probes the environment at startup using an ordered rule chain (similar to AWS SDK credential chain):
+The server resolves the strategy at startup using this rule chain:
 
 ```
-1. BACKEND_AUTH_STRATEGY set explicitly?  → use it, skip probing
-2. BACKEND_AUTH_CLIENT_ID + BACKEND_AUTH_CLIENT_SECRET + BACKEND_AUTH_AUDIENCE set?  → token_exchange
-3. BACKEND_AUTH_CLIENT_ID + BACKEND_AUTH_CLIENT_SECRET set (no audience)?  → client_credentials
-4. Nothing set?  → forward (default)
+1. BACKEND_AUTH_STRATEGY set explicitly?  → use it, no further probing
+2. BACKEND_AUTH_CLIENT_ID + BACKEND_AUTH_CLIENT_SECRET set, no explicit strategy?  → startup fails with ValueError
+3. Nothing set?  → forward (default)
 ```
 
 `none` is never auto-selected — it must always be set explicitly.
 
-> **Migration note (breaking change):** Earlier versions of the server triggered `token_exchange` automatically
-> when only `BACKEND_AUTH_AUDIENCE` was set (relying on `OAUTH_CLIENT_ID` / `OAUTH_CLIENT_SECRET` for the
-> credentials). This behaviour has been removed. Auto-detection now requires all three variables —
-> `BACKEND_AUTH_CLIENT_ID`, `BACKEND_AUTH_CLIENT_SECRET`, and `BACKEND_AUTH_AUDIENCE` — to be set together.
+> **Breaking change — explicit strategy required when credentials are configured:**
+> If `BACKEND_AUTH_CLIENT_ID` and `BACKEND_AUTH_CLIENT_SECRET` are set but `BACKEND_AUTH_STRATEGY` is not,
+> the server **refuses to start** with a `ValueError` and an actionable error message. This prevents silent
+> misconfiguration: when OAuth credentials are present, the operator must name the intended strategy.
 >
-> If you are upgrading from a configuration that relied on `BACKEND_AUTH_AUDIENCE` alone triggering
-> `token_exchange`, you must add `BACKEND_AUTH_CLIENT_ID` and `BACKEND_AUTH_CLIENT_SECRET` explicitly
-> (or set `BACKEND_AUTH_STRATEGY=token_exchange` to skip probing and configure the strategy directly).
-> Without this change, the server will silently fall back to the `forward` strategy.
+> **Migration:** Set `BACKEND_AUTH_STRATEGY` explicitly:
+> - For token exchange (user identity preserved): `BACKEND_AUTH_STRATEGY=token_exchange`
+> - For machine-to-machine (service account): `BACKEND_AUTH_STRATEGY=client_credentials`
+>
+> If you previously relied on `BACKEND_AUTH_AUDIENCE` auto-selecting `token_exchange`, you must now
+> set `BACKEND_AUTH_STRATEGY=token_exchange` as well. `BACKEND_AUTH_AUDIENCE` is now also valid
+> (optional) for `client_credentials`, so its presence is no longer a reliable discriminator.
 
-The server logs what it selected and why at startup:
+The server logs the resolved strategy at startup:
 
 ```
-INFO  Backend auth: auto-selected token_exchange
-      (BACKEND_AUTH_CLIENT_ID + BACKEND_AUTH_CLIENT_SECRET + BACKEND_AUTH_AUDIENCE set).
-      To override, set BACKEND_AUTH_STRATEGY explicitly.
+DEBUG Backend auth: BACKEND_AUTH_STRATEGY='token_exchange' set explicitly
+INFO  Backend auth: token_exchange (RFC 8693) — endpoint=https://idp.example.com/token audience=aas-backend scope=<not set>
+```
+
+Or for the default:
+
+```
+INFO  Backend auth: forward (default — no credentials configured). To use a token-issuing strategy, set BACKEND_AUTH_STRATEGY and the required credentials.
 ```
 
 ---
@@ -75,7 +82,7 @@ AAS_BASE_URL=https://aas.example.com
 
 ---
 
-### `token_exchange` (auto-selected when client ID, secret, and audience are all set)
+### `token_exchange`
 
 Exchanges the inbound user token for a new token scoped to the AAS backend audience, via RFC 8693.
 
@@ -85,6 +92,7 @@ Exchanges the inbound user token for a new token scoped to the AAS backend audie
 
 | Variable | Required | Description |
 |---|---|---|
+| `BACKEND_AUTH_STRATEGY` | Yes | Must be set to `token_exchange` |
 | `BACKEND_AUTH_CLIENT_ID` | Yes | Client ID of the MCP server application at the IdP |
 | `BACKEND_AUTH_CLIENT_SECRET` | Yes | Client secret of the MCP server application |
 | `BACKEND_AUTH_AUDIENCE` | Yes | OAuth client ID of the AAS backend application |
@@ -96,6 +104,7 @@ Exchanges the inbound user token for a new token scoped to the AAS backend audie
 **Example:**
 
 ```bash
+BACKEND_AUTH_STRATEGY=token_exchange
 BACKEND_AUTH_CLIENT_ID=mcp-server
 BACKEND_AUTH_CLIENT_SECRET=mcp-secret
 BACKEND_AUTH_AUDIENCE=aas-backend-client-id
@@ -112,7 +121,7 @@ BACKEND_AUTH_TOKEN_ENDPOINT=https://idp.example.com/realms/my-realm/protocol/ope
 
 ---
 
-### `client_credentials` (auto-selected when client ID/secret set, no audience)
+### `client_credentials`
 
 Fetches a machine-to-machine token from the IdP using a client ID and secret. No user context is involved.
 
@@ -122,21 +131,25 @@ Fetches a machine-to-machine token from the IdP using a client ID and secret. No
 
 | Variable | Required | Description |
 |---|---|---|
+| `BACKEND_AUTH_STRATEGY` | Yes | Must be set to `client_credentials` |
 | `BACKEND_AUTH_CLIENT_ID` | Yes | Service account client ID |
 | `BACKEND_AUTH_CLIENT_SECRET` | Yes | Service account client secret |
 | `BACKEND_AUTH_TOKEN_ENDPOINT` | Yes* | Token endpoint URL of the IdP |
 | `BACKEND_AUTH_SCOPE` | No | Space-separated scopes to request |
-| `BACKEND_AUTH_AUDIENCE` | No | Audience claim to include in the token request |
+| `BACKEND_AUTH_AUDIENCE` | No | Audience claim to include in the token request (optional; required by some IdPs such as Auth0, SAP IAS) |
 
 *Can be omitted if `OAUTH_ISSUER_URL` is set.
 
 **Example:**
 
 ```bash
+BACKEND_AUTH_STRATEGY=client_credentials
 BACKEND_AUTH_CLIENT_ID=aas-mcp-service
 BACKEND_AUTH_CLIENT_SECRET=service-secret
 BACKEND_AUTH_TOKEN_ENDPOINT=https://idp.example.com/realms/my-realm/protocol/openid-connect/token
 BACKEND_AUTH_SCOPE=aas:read
+# BACKEND_AUTH_AUDIENCE is optional — set it only if your IdP requires it
+# BACKEND_AUTH_AUDIENCE=aas-backend-client-id
 ```
 
 **How it works:**
@@ -166,10 +179,10 @@ This strategy must be set explicitly — it is never auto-selected.
 
 | Variable | Description |
 |---|---|
-| `BACKEND_AUTH_STRATEGY` | Explicit strategy override: `forward`, `token_exchange`, `client_credentials`, `none`. When not set, strategy is auto-detected from other vars. |
+| `BACKEND_AUTH_STRATEGY` | **Required when credentials are configured.** Explicit strategy selection: `forward`, `token_exchange`, `client_credentials`, `none`. When `BACKEND_AUTH_CLIENT_ID` and `BACKEND_AUTH_CLIENT_SECRET` are set without this variable, the server refuses to start with an actionable error. |
 | `BACKEND_AUTH_CLIENT_ID` | Client ID for token exchange or client credentials. Takes precedence over `OAUTH_CLIENT_ID`. |
 | `BACKEND_AUTH_CLIENT_SECRET` | Client secret for token exchange or client credentials. Takes precedence over `OAUTH_CLIENT_SECRET`. |
-| `BACKEND_AUTH_AUDIENCE` | Required for `token_exchange` (the AAS backend's OAuth client ID). Optional for `client_credentials`. |
+| `BACKEND_AUTH_AUDIENCE` | Required for `token_exchange` (the AAS backend's OAuth client ID). Optional for `client_credentials` (some IdPs such as Auth0 and SAP IAS require it; others do not). |
 | `BACKEND_AUTH_TOKEN_ENDPOINT` | Token endpoint URL. When not set, discovered from `OAUTH_ISSUER_URL` via OIDC metadata. |
 | `BACKEND_AUTH_SCOPE` | Space-separated scopes to include in the token request. Optional for both `token_exchange` and `client_credentials`. |
 
@@ -180,10 +193,10 @@ This strategy must be set explicitly — it is never auto-selected.
 | My setup | Variables to set |
 |---|---|
 | MCP and AAS share the same IdP, same JWT works for both | Nothing — `forward` is the default |
-| MCP and AAS share the same IdP, but AAS needs a specific audience | `BACKEND_AUTH_CLIENT_ID` + `BACKEND_AUTH_CLIENT_SECRET` + `BACKEND_AUTH_AUDIENCE` + `BACKEND_AUTH_TOKEN_ENDPOINT` |
-| MCP server authenticates as a service account (no user context) | `BACKEND_AUTH_CLIENT_ID` + `BACKEND_AUTH_CLIENT_SECRET` + `BACKEND_AUTH_TOKEN_ENDPOINT` |
+| MCP and AAS share the same IdP, but AAS needs a specific audience | `BACKEND_AUTH_STRATEGY=token_exchange` + `BACKEND_AUTH_CLIENT_ID` + `BACKEND_AUTH_CLIENT_SECRET` + `BACKEND_AUTH_AUDIENCE` + `BACKEND_AUTH_TOKEN_ENDPOINT` |
+| MCP server authenticates as a service account (no user context) | `BACKEND_AUTH_STRATEGY=client_credentials` + `BACKEND_AUTH_CLIENT_ID` + `BACKEND_AUTH_CLIENT_SECRET` + `BACKEND_AUTH_TOKEN_ENDPOINT` |
+| Same as above, but IdP requires an audience claim | Same as above + `BACKEND_AUTH_AUDIENCE` |
 | AAS backend has no authentication | `BACKEND_AUTH_STRATEGY=none` |
-| Any of the above, but I want to be explicit | Set `BACKEND_AUTH_STRATEGY` to the strategy name + the required vars |
 
 ---
 
@@ -230,6 +243,8 @@ env:
     value: "https://idp.example.com/realms/my-realm"
   - name: OAUTH_CLIENT_ID
     value: "aas-mcp-server"
+  - name: BACKEND_AUTH_STRATEGY
+    value: "token_exchange"
   - name: BACKEND_AUTH_CLIENT_ID
     valueFrom:
       secretKeyRef:
@@ -250,6 +265,8 @@ env:
 env:
   - name: AAS_BASE_URL
     value: "https://aas-backend.internal"
+  - name: BACKEND_AUTH_STRATEGY
+    value: "client_credentials"
   - name: BACKEND_AUTH_CLIENT_ID
     valueFrom:
       secretKeyRef:
@@ -262,6 +279,7 @@ env:
         key: client-secret
   - name: BACKEND_AUTH_TOKEN_ENDPOINT
     value: "https://idp.example.com/realms/my-realm/protocol/openid-connect/token"
+  # BACKEND_AUTH_AUDIENCE is optional — add it only if your IdP requires it
 ```
 
 ---
@@ -275,19 +293,29 @@ Check the startup log for which strategy was selected:
 INFO  Backend auth: forward — inbound MCP token forwarded as-is to AAS
 ```
 
-If `forward` was selected but you expected `token_exchange`, confirm `BACKEND_AUTH_CLIENT_ID`, `BACKEND_AUTH_CLIENT_SECRET`, and `BACKEND_AUTH_AUDIENCE` are all set. If only `OAUTH_CLIENT_ID`/`OAUTH_CLIENT_SECRET` are set, those are for inbound MCP auth — not for backend auth.
+If `forward` was selected but you expected `token_exchange` or `client_credentials`, verify that `BACKEND_AUTH_STRATEGY` is set. With credentials present but no explicit strategy, the server now refuses to start rather than silently picking the wrong one.
 
-### Server refuses to start with a ValueError
+### Server refuses to start with a ValueError — credentials without strategy
 
-The selected strategy is misconfigured. The error message names the exact variable to fix:
+You have `BACKEND_AUTH_CLIENT_ID` and `BACKEND_AUTH_CLIENT_SECRET` set but `BACKEND_AUTH_STRATEGY` is not set:
 ```
-BACKEND_AUTH_AUDIENCE is required when BACKEND_AUTH_STRATEGY=token_exchange.
+ValueError: BACKEND_AUTH_STRATEGY is not set but BACKEND_AUTH_CLIENT_ID and
+BACKEND_AUTH_CLIENT_SECRET are configured. Set BACKEND_AUTH_STRATEGY explicitly
+to one of: client_credentials, forward, none, token_exchange.
+```
+Fix: set `BACKEND_AUTH_STRATEGY=token_exchange` or `BACKEND_AUTH_STRATEGY=client_credentials`.
+
+### Server refuses to start with a ValueError — misconfigured strategy
+
+The selected strategy is missing a required variable:
+```
+ValueError: BACKEND_AUTH_AUDIENCE is required when BACKEND_AUTH_STRATEGY=token_exchange.
 Set it to the OAuth client ID of the AAS backend application.
 ```
 
-### Wrong strategy auto-selected
+### Wrong strategy selected
 
-Set `BACKEND_AUTH_STRATEGY` explicitly to override auto-detection:
+Set `BACKEND_AUTH_STRATEGY` explicitly:
 ```bash
 BACKEND_AUTH_STRATEGY=client_credentials
 ```
