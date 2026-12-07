@@ -54,7 +54,7 @@ from ._config import (
     _resolve_token_endpoint,
 )
 from ._endpoint import _sanitize_endpoint_for_logging
-from ._factory import _probe_strategy, build_backend_token_provider
+from ._factory import _probe_strategy, _resolve_strategy, build_backend_token_provider
 from .strategies import (
     BackendTokenProvider,
     ClientCredentialsStrategy,
@@ -83,6 +83,7 @@ __all__ = [
     "_KeyedTokenCache",
     "_discover_token_endpoint",
     "_probe_strategy",
+    "_resolve_strategy",
     "_resolve_client_credentials",
     "_resolve_token_endpoint",
     "_sanitize_endpoint_for_logging",

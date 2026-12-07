@@ -1455,6 +1455,66 @@ class TestProbeChain:
         assert result == BACKEND_STRATEGY_FORWARD
         assert result != BACKEND_STRATEGY_TOKEN_EXCHANGE
 
+    # --- Edge cases: backend-specific vars set without full credentials ---
+
+    def test_audience_alone_emits_warning(self, caplog):
+        """BACKEND_AUTH_AUDIENCE alone → forward with a warning.
+
+        Audience without credentials or strategy has no effect. The warning prevents
+        silent misconfiguration (previously audience auto-selected token_exchange).
+        """
+        import logging
+        from aas_mcp_server.backend_auth import _resolve_strategy
+        with patch.dict(os.environ, {
+            ENV_BACKEND_AUTH_AUDIENCE: "aas-backend-client-id",
+        }, clear=True):
+            with caplog.at_level(logging.WARNING, logger="aas_mcp_server.backend_auth"):
+                result = _resolve_strategy()
+        assert result == BACKEND_STRATEGY_FORWARD
+        assert "BACKEND_AUTH_AUDIENCE" in caplog.text
+        assert "BACKEND_AUTH_STRATEGY" in caplog.text
+
+    def test_token_endpoint_alone_emits_warning(self, caplog):
+        """BACKEND_AUTH_TOKEN_ENDPOINT alone → forward with a warning.
+
+        Token endpoint without credentials or strategy has no effect and indicates
+        likely incomplete configuration.
+        """
+        import logging
+        from aas_mcp_server.backend_auth import _resolve_strategy
+        with patch.dict(os.environ, {
+            ENV_BACKEND_AUTH_TOKEN_ENDPOINT: "https://idp.example.com/token",
+        }, clear=True):
+            with caplog.at_level(logging.WARNING, logger="aas_mcp_server.backend_auth"):
+                result = _resolve_strategy()
+        assert result == BACKEND_STRATEGY_FORWARD
+        assert "BACKEND_AUTH_TOKEN_ENDPOINT" in caplog.text
+        assert "BACKEND_AUTH_STRATEGY" in caplog.text
+
+    def test_audience_plus_oauth_creds_emits_legacy_migration_warning(self, caplog):
+        """BACKEND_AUTH_AUDIENCE + OAUTH_CLIENT_ID + OAUTH_CLIENT_SECRET → forward with warning.
+
+        This matches the old legacy auto-selection pattern that has been removed.
+        A specific warning directs operators to the migration path.
+        """
+        import logging
+        from aas_mcp_server.backend_auth import _resolve_strategy
+        with patch.dict(os.environ, {
+            ENV_BACKEND_AUTH_AUDIENCE: "aas-backend-client-id",
+            ENV_OAUTH_CLIENT_ID: "mcp-client-id",
+            ENV_OAUTH_CLIENT_SECRET: "mcp-secret",
+        }, clear=True):
+            with caplog.at_level(logging.WARNING, logger="aas_mcp_server.backend_auth"):
+                result = _resolve_strategy()
+        assert result == BACKEND_STRATEGY_FORWARD
+        assert "OAUTH_CLIENT_ID" in caplog.text or "legacy" in caplog.text.lower()
+        assert "BACKEND_AUTH_STRATEGY" in caplog.text
+
+    def test_resolve_strategy_is_callable_as_probe_strategy_alias(self):
+        """_probe_strategy is an alias for _resolve_strategy for backward compatibility."""
+        from aas_mcp_server.backend_auth import _probe_strategy, _resolve_strategy
+        assert _probe_strategy is _resolve_strategy
+
 
 # ---------------------------------------------------------------------------
 # Config dataclass from_env() tests
