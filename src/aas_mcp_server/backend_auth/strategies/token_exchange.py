@@ -127,10 +127,20 @@ class TokenExchangeStrategy:
                 f"Expected an OAuth 2.0 token response with 'access_token'."
             ) from exc
 
-        if "access_token" not in payload:
+        if not isinstance(payload, dict):
+            raise RuntimeError(
+                f"Backend token exchange at {self._safe_endpoint} returned a non-object JSON response "
+                f"(got {type(payload).__name__}). "
+                f"Expected an OAuth 2.0 token response object with 'access_token'."
+            )
+
+        if (
+            not isinstance(payload.get("access_token"), str)
+            or not payload["access_token"]
+        ):
             raise RuntimeError(
                 f"Backend token exchange at {self._safe_endpoint} succeeded (HTTP 200) but "
-                f"the response is missing the 'access_token' field. "
+                f"the response is missing a valid 'access_token' string field. "
                 f"Check that the IdP is returning a valid OAuth 2.0 token response."
             )
 

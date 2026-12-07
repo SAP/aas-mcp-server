@@ -34,6 +34,11 @@ def _sanitize_endpoint_for_logging(url: str) -> str:
             "Token endpoint URL is missing scheme or host. "
             "Expected a full URL, e.g. https://idp.example.com/oauth2/token."
         ) from None
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(
+            f"Token endpoint URL uses unsupported scheme {parsed.scheme!r}. "
+            "Only 'https' (and 'http' for local development) are supported."
+        ) from None
     if ":" in host:
         host = f"[{host}]"
     netloc = f"{host}:{port}" if port else host

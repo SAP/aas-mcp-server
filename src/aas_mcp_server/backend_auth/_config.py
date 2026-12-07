@@ -38,17 +38,18 @@ def _discover_token_endpoint(issuer_url: str) -> str:
         base = base[: -len("/openid-configuration")]
     discovery_url = f"{base}/.well-known/openid-configuration"
 
+    _safe_discovery_url = _sanitize_endpoint_for_logging(discovery_url)
     try:
         response = httpx2.get(discovery_url, timeout=5.0)
         response.raise_for_status()
     except httpx2.HTTPStatusError as exc:
         raise ValueError(
-            f"OIDC discovery at {discovery_url} returned HTTP {exc.response.status_code}. "
+            f"OIDC discovery at {_safe_discovery_url} returned HTTP {exc.response.status_code}. "
             f"Set BACKEND_AUTH_TOKEN_ENDPOINT explicitly to skip discovery."
         ) from exc
     except httpx2.RequestError as exc:
         raise ValueError(
-            f"OIDC discovery request to {discovery_url} failed: {exc}. "
+            f"OIDC discovery request to {_safe_discovery_url} failed: {exc}. "
             f"Check that OAUTH_ISSUER_URL is reachable, or set BACKEND_AUTH_TOKEN_ENDPOINT explicitly."
         ) from exc
 
@@ -56,21 +57,37 @@ def _discover_token_endpoint(issuer_url: str) -> str:
         metadata = response.json()
     except Exception as exc:
         raise ValueError(
-            f"OIDC discovery at {discovery_url} returned a non-JSON response. "
+            f"OIDC discovery at {_safe_discovery_url} returned a non-JSON response. "
             f"Set BACKEND_AUTH_TOKEN_ENDPOINT explicitly to skip discovery."
         ) from exc
 
-    token_endpoint = metadata.get("token_endpoint")
-    if not token_endpoint:
+    if not isinstance(metadata, dict):
         raise ValueError(
-            f"OIDC discovery document at {discovery_url} does not contain a 'token_endpoint' field. "
+            f"OIDC discovery at {_safe_discovery_url} returned a non-object JSON response "
+            f"(got {type(metadata).__name__}). "
+            f"Set BACKEND_AUTH_TOKEN_ENDPOINT explicitly to skip discovery."
+        )
+
+    token_endpoint = metadata.get("token_endpoint")
+    if not isinstance(token_endpoint, str) or not token_endpoint:
+        raise ValueError(
+            f"OIDC discovery document at {_safe_discovery_url} does not contain a valid "
+            f"'token_endpoint' string field. "
+            f"Set BACKEND_AUTH_TOKEN_ENDPOINT explicitly."
+        )
+    try:
+        _sanitize_endpoint_for_logging(token_endpoint)
+    except ValueError:
+        raise ValueError(
+            f"OIDC discovery document at {_safe_discovery_url} returned a 'token_endpoint' "
+            f"that is not a valid HTTP or HTTPS URL. "
             f"Set BACKEND_AUTH_TOKEN_ENDPOINT explicitly."
         )
 
     logger.debug(
         "OIDC discovery: token_endpoint=%s (from %s)",
         _sanitize_endpoint_for_logging(token_endpoint),
-        _sanitize_endpoint_for_logging(discovery_url),
+        _safe_discovery_url,
     )
     return token_endpoint
 

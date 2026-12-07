@@ -2545,3 +2545,397 @@ class TestKeyedTokenCache:
             await cache.get_or_fetch("k", flaky_fetch, label="test") == "tok-recovered"
         )
         assert "k" in cache._entries  # type: ignore[attr-defined]
+
+
+# ---------------------------------------------------------------------------
+# Scheme validation (_endpoint.py)
+# ---------------------------------------------------------------------------
+
+
+class TestEndpointSchemeValidation:
+    @pytest.mark.parametrize(
+        "scheme_url",
+        [
+            "ftp://idp.example.com/token",
+            "custom://idp.example.com/token",
+            "javascript://x/token",
+        ],
+    )
+    def test_unsupported_schemes_are_rejected(self, scheme_url):
+        """Non-http/https schemes raise ValueError at startup."""
+        with pytest.raises(ValueError, match="[Uu]nsupported scheme"):
+            _sanitize_endpoint_for_logging(scheme_url)
+
+    def test_file_scheme_is_rejected(self):
+        """file:// scheme is rejected (no host, so 'missing host' error fires first)."""
+        with pytest.raises(ValueError):
+            _sanitize_endpoint_for_logging("file:///etc/passwd")
+
+    def test_http_scheme_is_accepted(self):
+        """http:// is accepted for local/on-prem deployments."""
+        result = _sanitize_endpoint_for_logging("http://localhost:8080/token")
+        assert result == "http://localhost:8080/token"
+
+    def test_https_scheme_is_accepted(self):
+        result = _sanitize_endpoint_for_logging("https://idp.example.com/token")
+        assert result == "https://idp.example.com/token"
+
+    def test_unsupported_scheme_error_does_not_expose_credentials(self):
+        """Scheme rejection error message never includes the raw URL."""
+        url = "ftp://user:pass@idp.example.com/token"
+        with pytest.raises(ValueError) as exc_info:
+            _sanitize_endpoint_for_logging(url)
+        msg = str(exc_info.value)
+        assert "pass" not in msg
+        assert url not in msg
+
+
+# ---------------------------------------------------------------------------
+# Discovery error sanitization (_config.py)
+# ---------------------------------------------------------------------------
+
+
+class TestDiscoverTokenEndpointErrorSanitization:
+    @patch("aas_mcp_server.backend_auth._config.httpx2.get")
+    def test_http_error_does_not_expose_issuer_credentials(self, mock_get):
+        """OIDC discovery HTTP error message never includes credentials from OAUTH_ISSUER_URL."""
+        import httpx2 as _httpx
+
+        issuer_with_creds = "https://user:s3cr3t@idp.example.com"
+        mock_response = MagicMock()
+        mock_response.status_code = 404
+        mock_get.return_value.raise_for_status.side_effect = _httpx.HTTPStatusError(
+            "404", request=MagicMock(), response=mock_response
+        )
+        with pytest.raises(ValueError) as exc_info:
+            _discover_token_endpoint(issuer_with_creds)
+        msg = str(exc_info.value)
+        assert "s3cr3t" not in msg
+        assert "user" not in msg
+
+    @patch("aas_mcp_server.backend_auth._config.httpx2.get")
+    def test_request_error_does_not_expose_issuer_credentials(self, mock_get):
+        """OIDC discovery network error message never includes credentials."""
+        import httpx2 as _httpx
+
+        issuer_with_creds = "https://user:s3cr3t@idp.example.com"
+        mock_get.side_effect = _httpx.RequestError("timeout")
+        with pytest.raises(ValueError) as exc_info:
+            _discover_token_endpoint(issuer_with_creds)
+        msg = str(exc_info.value)
+        assert "s3cr3t" not in msg
+
+    @patch("aas_mcp_server.backend_auth._config.httpx2.get")
+    def test_non_json_error_does_not_expose_issuer_credentials(self, mock_get):
+        """Non-JSON discovery response error message never includes credentials."""
+        issuer_with_creds = "https://user:s3cr3t@idp.example.com"
+        mock_get.return_value.raise_for_status = lambda: None
+        mock_get.return_value.json.side_effect = Exception("not json")
+        with pytest.raises(ValueError) as exc_info:
+            _discover_token_endpoint(issuer_with_creds)
+        msg = str(exc_info.value)
+        assert "s3cr3t" not in msg
+
+    @patch("aas_mcp_server.backend_auth._config.httpx2.get")
+    def test_non_dict_discovery_response_raises_actionable_error(self, mock_get):
+        """A valid-JSON but non-object discovery response raises actionable ValueError."""
+        mock_get.return_value.raise_for_status = lambda: None
+        mock_get.return_value.json.return_value = ["not", "an", "object"]
+        with pytest.raises(ValueError, match="non-object|BACKEND_AUTH_TOKEN_ENDPOINT"):
+            _discover_token_endpoint("https://idp.example.com")
+
+    @patch("aas_mcp_server.backend_auth._config.httpx2.get")
+    def test_non_dict_discovery_does_not_expose_credentials(self, mock_get):
+        """Non-dict discovery response error never includes credentials from issuer URL."""
+        mock_get.return_value.raise_for_status = lambda: None
+        mock_get.return_value.json.return_value = [1, 2, 3]
+        with pytest.raises(ValueError) as exc_info:
+            _discover_token_endpoint("https://user:s3cr3t@idp.example.com")
+        assert "s3cr3t" not in str(exc_info.value)
+
+    @patch("aas_mcp_server.backend_auth._config.httpx2.get")
+    def test_null_token_endpoint_in_discovery_raises(self, mock_get):
+        """token_endpoint: null in discovery document raises actionable ValueError."""
+        mock_get.return_value.raise_for_status = lambda: None
+        mock_get.return_value.json.return_value = {"token_endpoint": None}
+        with pytest.raises(
+            ValueError, match="token_endpoint|BACKEND_AUTH_TOKEN_ENDPOINT"
+        ):
+            _discover_token_endpoint("https://idp.example.com")
+
+    @patch("aas_mcp_server.backend_auth._config.httpx2.get")
+    def test_empty_string_token_endpoint_in_discovery_raises(self, mock_get):
+        """token_endpoint: '' in discovery document raises actionable ValueError."""
+        mock_get.return_value.raise_for_status = lambda: None
+        mock_get.return_value.json.return_value = {"token_endpoint": ""}
+        with pytest.raises(
+            ValueError, match="token_endpoint|BACKEND_AUTH_TOKEN_ENDPOINT"
+        ):
+            _discover_token_endpoint("https://idp.example.com")
+
+    @patch("aas_mcp_server.backend_auth._config.httpx2.get")
+    def test_non_string_token_endpoint_in_discovery_raises(self, mock_get):
+        """token_endpoint: 42 (non-string) in discovery document raises actionable ValueError."""
+        mock_get.return_value.raise_for_status = lambda: None
+        mock_get.return_value.json.return_value = {"token_endpoint": 42}
+        with pytest.raises(
+            ValueError, match="token_endpoint|BACKEND_AUTH_TOKEN_ENDPOINT"
+        ):
+            _discover_token_endpoint("https://idp.example.com")
+
+    @patch("aas_mcp_server.backend_auth._config.httpx2.get")
+    def test_malformed_token_endpoint_in_discovery_raises(self, mock_get):
+        """token_endpoint that is not a valid URL in discovery document raises actionable ValueError."""
+        mock_get.return_value.raise_for_status = lambda: None
+        mock_get.return_value.json.return_value = {"token_endpoint": "not-a-url"}
+        with pytest.raises(
+            ValueError, match="token_endpoint|BACKEND_AUTH_TOKEN_ENDPOINT"
+        ):
+            _discover_token_endpoint("https://idp.example.com")
+
+    @patch("aas_mcp_server.backend_auth._config.httpx2.get")
+    def test_malformed_url_in_discovered_token_endpoint_raises(self, mock_get):
+        """token_endpoint with no host in discovery document raises actionable ValueError."""
+        mock_get.return_value.raise_for_status = lambda: None
+        mock_get.return_value.json.return_value = {
+            "token_endpoint": "https:///token"  # no host — structurally invalid
+        }
+        with pytest.raises(
+            ValueError, match="token_endpoint|BACKEND_AUTH_TOKEN_ENDPOINT"
+        ):
+            _discover_token_endpoint("https://idp.example.com")
+
+    @patch("aas_mcp_server.backend_auth._config.httpx2.get")
+    def test_credential_bearing_discovered_token_endpoint_is_accepted(self, mock_get):
+        """token_endpoint with embedded credentials is accepted and used as-is for HTTP requests.
+
+        Sanitization is applied to logs/errors only — the actual request URL is unchanged.
+        """
+        raw_ep = "https://user:s3cr3t@idp.example.com/token?api_key=abc"
+        mock_get.return_value.raise_for_status = lambda: None
+        mock_get.return_value.json.return_value = {"token_endpoint": raw_ep}
+        result = _discover_token_endpoint("https://idp.example.com")
+        assert result == raw_ep
+
+
+# ---------------------------------------------------------------------------
+# Token response validation — non-dict JSON and empty/null access_token
+# ---------------------------------------------------------------------------
+
+
+class TestTokenResponseValidation:
+    @pytest.mark.asyncio
+    async def test_token_exchange_raises_on_non_dict_json_response(self):
+        """TokenExchangeStrategy raises RuntimeError when JSON response is not an object."""
+        mock_upstream = MagicMock()
+        mock_upstream.token = "user-token"
+
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.headers = {"content-type": "application/json"}
+        mock_response.json.return_value = ["access_token", "value"]  # list, not dict
+
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(return_value=mock_response)
+
+        with (
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
+                return_value=mock_upstream,
+            ),
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
+                return_value=mock_client,
+            ),
+        ):
+            strategy = TokenExchangeStrategy(
+                token_endpoint="https://idp.example.com/oauth/token",
+                client_id="cid",
+                client_secret="csec",
+                audience="aud",
+                scope=None,
+            )
+            with pytest.raises(RuntimeError, match="non-object|access_token"):
+                await strategy.get_token()
+
+    @pytest.mark.asyncio
+    async def test_client_credentials_raises_on_non_dict_json_response(self):
+        """ClientCredentialsStrategy raises RuntimeError when JSON response is not an object."""
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.headers = {"content-type": "application/json"}
+        mock_response.json.return_value = [{"access_token": "tok"}]  # list, not dict
+
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(return_value=mock_response)
+
+        with patch(
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient",
+            return_value=mock_client,
+        ):
+            strategy = ClientCredentialsStrategy(
+                token_endpoint="https://idp.example.com/oauth/token",
+                client_id="cid",
+                client_secret="csec",
+                scope=None,
+                audience=None,
+            )
+            with pytest.raises(RuntimeError, match="non-object|access_token"):
+                await strategy.get_token()
+
+    @pytest.mark.asyncio
+    async def test_token_exchange_raises_on_null_access_token(self):
+        """TokenExchangeStrategy raises RuntimeError when access_token is null."""
+        mock_upstream = MagicMock()
+        mock_upstream.token = "user-token"
+        mock_client_obj, _ = TestTokenExchangeStrategy()._make_mock_client(
+            {"access_token": None, "token_type": "Bearer"}
+        )
+        with (
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
+                return_value=mock_upstream,
+            ),
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
+                return_value=mock_client_obj,
+            ),
+        ):
+            strategy = TokenExchangeStrategy(
+                token_endpoint="https://idp.example.com/oauth/token",
+                client_id="cid",
+                client_secret="csec",
+                audience="aud",
+                scope=None,
+            )
+            with pytest.raises(RuntimeError, match="access_token"):
+                await strategy.get_token()
+
+    @pytest.mark.asyncio
+    async def test_token_exchange_raises_on_empty_access_token(self):
+        """TokenExchangeStrategy raises RuntimeError when access_token is empty string."""
+        mock_upstream = MagicMock()
+        mock_upstream.token = "user-token"
+        mock_client_obj, _ = TestTokenExchangeStrategy()._make_mock_client(
+            {"access_token": "", "token_type": "Bearer"}
+        )
+        with (
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
+                return_value=mock_upstream,
+            ),
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
+                return_value=mock_client_obj,
+            ),
+        ):
+            strategy = TokenExchangeStrategy(
+                token_endpoint="https://idp.example.com/oauth/token",
+                client_id="cid",
+                client_secret="csec",
+                audience="aud",
+                scope=None,
+            )
+            with pytest.raises(RuntimeError, match="access_token"):
+                await strategy.get_token()
+
+    @pytest.mark.asyncio
+    async def test_token_exchange_raises_on_non_string_access_token(self):
+        """TokenExchangeStrategy raises RuntimeError when access_token is not a string."""
+        mock_upstream = MagicMock()
+        mock_upstream.token = "user-token"
+        mock_client_obj, _ = TestTokenExchangeStrategy()._make_mock_client(
+            {"access_token": 42, "token_type": "Bearer"}
+        )
+        with (
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
+                return_value=mock_upstream,
+            ),
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
+                return_value=mock_client_obj,
+            ),
+        ):
+            strategy = TokenExchangeStrategy(
+                token_endpoint="https://idp.example.com/oauth/token",
+                client_id="cid",
+                client_secret="csec",
+                audience="aud",
+                scope=None,
+            )
+            with pytest.raises(RuntimeError, match="access_token"):
+                await strategy.get_token()
+
+    @pytest.mark.asyncio
+    async def test_client_credentials_raises_on_null_access_token(self):
+        """ClientCredentialsStrategy raises RuntimeError when access_token is null."""
+        mock_client_obj, _ = TestClientCredentialsStrategy()._make_mock_client(
+            {"access_token": None, "token_type": "Bearer"}
+        )
+        with patch(
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient",
+            return_value=mock_client_obj,
+        ):
+            strategy = ClientCredentialsStrategy(
+                token_endpoint="https://idp.example.com/oauth/token",
+                client_id="cid",
+                client_secret="csec",
+                scope=None,
+                audience=None,
+            )
+            with pytest.raises(RuntimeError, match="access_token"):
+                await strategy.get_token()
+
+    @pytest.mark.asyncio
+    async def test_client_credentials_raises_on_empty_access_token(self):
+        """ClientCredentialsStrategy raises RuntimeError when access_token is empty string."""
+        mock_client_obj, _ = TestClientCredentialsStrategy()._make_mock_client(
+            {"access_token": "", "token_type": "Bearer"}
+        )
+        with patch(
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient",
+            return_value=mock_client_obj,
+        ):
+            strategy = ClientCredentialsStrategy(
+                token_endpoint="https://idp.example.com/oauth/token",
+                client_id="cid",
+                client_secret="csec",
+                scope=None,
+                audience=None,
+            )
+            with pytest.raises(RuntimeError, match="access_token"):
+                await strategy.get_token()
+
+    @pytest.mark.asyncio
+    async def test_client_credentials_raises_on_non_string_access_token(self):
+        """ClientCredentialsStrategy raises RuntimeError when access_token is not a string."""
+        mock_client_obj, _ = TestClientCredentialsStrategy()._make_mock_client(
+            {"access_token": 0, "token_type": "Bearer"}
+        )
+        with patch(
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient",
+            return_value=mock_client_obj,
+        ):
+            strategy = ClientCredentialsStrategy(
+                token_endpoint="https://idp.example.com/oauth/token",
+                client_id="cid",
+                client_secret="csec",
+                scope=None,
+                audience=None,
+            )
+            with pytest.raises(RuntimeError, match="access_token"):
+                await strategy.get_token()
+
+    def test_sanitizer_does_not_affect_actual_http_request_url(self):
+        """The raw token_endpoint is used for HTTP requests; sanitization is only for logs/errors."""
+        raw = "https://idp.example.com/oauth/token?client_secret=s3cr3t"
+        strategy = ClientCredentialsStrategy(
+            token_endpoint=raw,
+            client_id="cid",
+            client_secret="csec",
+            scope=None,
+            audience=None,
+        )
+        assert strategy.token_endpoint == raw
+        assert strategy._safe_endpoint == "https://idp.example.com/oauth/token"
