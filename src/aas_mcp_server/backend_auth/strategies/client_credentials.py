@@ -59,7 +59,7 @@ class ClientCredentialsStrategy:
         self.client_secret = client_secret
         self.scope = scope
         self.audience = audience
-        self._http_client = httpx2.AsyncClient()
+        self._http_client = httpx2.AsyncClient(timeout=5.0)
         self._cache = _KeyedTokenCache(strategy=BACKEND_STRATEGY_CLIENT_CREDENTIALS)
 
     async def get_token(self) -> str | None:

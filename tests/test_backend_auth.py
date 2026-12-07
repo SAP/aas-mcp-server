@@ -1320,15 +1320,15 @@ class TestBuildBackendTokenProvider:
         },
         clear=True,
     )
-    def test_client_credentials_with_audience_requires_explicit_strategy(self):
-        """AUDIENCE present with OAUTH_CLIENT_ID/SECRET but no explicit strategy → forward.
+    def test_client_credentials_with_audience_raises_without_strategy(self):
+        """AUDIENCE + TOKEN_ENDPOINT without BACKEND_AUTH_STRATEGY → ValueError (fail-closed).
 
-        OAUTH_* vars are inbound MCP credentials, not backend credentials, so they do
-        not trigger the missing-strategy error. BACKEND_AUTH_AUDIENCE alone is not
-        enough to require an explicit strategy. The result is forward (the default).
+        BACKEND_AUTH_AUDIENCE and BACKEND_AUTH_TOKEN_ENDPOINT are backend-specific params.
+        Any backend-specific param without an explicit strategy raises ValueError.
+        OAUTH_* vars are inbound MCP credentials and do not affect this check.
         """
-        provider = build_backend_token_provider()
-        assert isinstance(provider, ForwardStrategy)
+        with pytest.raises(ValueError, match="BACKEND_AUTH_STRATEGY"):
+            build_backend_token_provider()
 
     @patch.dict(
         os.environ,
@@ -1343,31 +1343,31 @@ class TestBuildBackendTokenProvider:
     def test_audience_plus_oauth_creds_no_longer_selects_token_exchange(self):
         """Regression: AUDIENCE + OAUTH_CLIENT_ID/SECRET no longer auto-selects token_exchange.
 
-        The legacy probe path that treated OAUTH_* as backend credentials and audience as
-        a token_exchange discriminator has been removed. Operators must set
-        BACKEND_AUTH_STRATEGY=token_exchange explicitly.
+        BACKEND_AUTH_AUDIENCE is a backend-specific param, so without BACKEND_AUTH_STRATEGY
+        the server now raises ValueError instead of falling back to forward.
+        OAUTH_* vars are inbound MCP credentials — they do not affect the check.
         """
-        provider = build_backend_token_provider()
-        assert not isinstance(provider, TokenExchangeStrategy)
+        with pytest.raises(ValueError, match="BACKEND_AUTH_STRATEGY"):
+            build_backend_token_provider()
 
 
-class TestProbeChain:
-    """Unit tests for the _probe_strategy() auto-detection logic.
+class TestResolveStrategy:
+    """Unit tests for the _resolve_strategy() logic.
 
     Resolution order:
       1. BACKEND_AUTH_STRATEGY set explicitly → use it.
-      2. BACKEND_AUTH_CLIENT_ID + BACKEND_AUTH_CLIENT_SECRET set, no explicit
-         strategy → raise ValueError (ambiguous: could be client_credentials or
-         token_exchange, and audience alone is not a reliable discriminator).
-      3. Nothing configured → forward (shared-IdP default).
+      2. Any backend-specific parameter set without an explicit strategy
+         (CLIENT_ID, CLIENT_SECRET, AUDIENCE, TOKEN_ENDPOINT, SCOPE) →
+         raise ValueError (fail-closed: operator must name the strategy).
+      3. No backend-specific configuration → forward (shared-IdP default).
     """
 
     def test_no_env_vars_selects_forward(self):
         """Empty environment → forward (shared-IdP default)."""
-        from aas_mcp_server.backend_auth import _probe_strategy
+        from aas_mcp_server.backend_auth import _resolve_strategy
 
         with patch.dict(os.environ, {}, clear=True):
-            assert _probe_strategy() == BACKEND_STRATEGY_FORWARD
+            assert _resolve_strategy() == BACKEND_STRATEGY_FORWARD
 
     def test_client_id_and_secret_without_strategy_raises(self):
         """CLIENT_ID + CLIENT_SECRET, no BACKEND_AUTH_STRATEGY → ValueError.
@@ -1376,7 +1376,7 @@ class TestProbeChain:
         and token_exchange when audience was present. Since audience is optional for
         client_credentials too, this discriminator was ambiguous. Require explicit strategy.
         """
-        from aas_mcp_server.backend_auth import _probe_strategy
+        from aas_mcp_server.backend_auth import _resolve_strategy
 
         with patch.dict(
             os.environ,
@@ -1387,7 +1387,7 @@ class TestProbeChain:
             clear=True,
         ):
             with pytest.raises(ValueError, match="BACKEND_AUTH_STRATEGY"):
-                _probe_strategy()
+                _resolve_strategy()
 
     def test_client_id_secret_and_audience_without_strategy_raises(self):
         """CLIENT_ID + CLIENT_SECRET + AUDIENCE, no BACKEND_AUTH_STRATEGY → ValueError.
@@ -1396,7 +1396,7 @@ class TestProbeChain:
         for token_exchange. Since audience is now also valid for client_credentials, the
         probe no longer uses it as a discriminator; explicit BACKEND_AUTH_STRATEGY required.
         """
-        from aas_mcp_server.backend_auth import _probe_strategy
+        from aas_mcp_server.backend_auth import _resolve_strategy
 
         with patch.dict(
             os.environ,
@@ -1408,11 +1408,14 @@ class TestProbeChain:
             clear=True,
         ):
             with pytest.raises(ValueError, match="BACKEND_AUTH_STRATEGY"):
-                _probe_strategy()
+                _resolve_strategy()
 
-    def test_audience_alone_falls_through_to_forward(self):
-        """AUDIENCE set but no CLIENT_ID/SECRET → not enough signal → forward."""
-        from aas_mcp_server.backend_auth import _probe_strategy
+    def test_audience_alone_raises(self):
+        """AUDIENCE alone without BACKEND_AUTH_STRATEGY → ValueError (fail-closed).
+
+        Fail-closed: any backend-specific param without explicit strategy is an error.
+        """
+        from aas_mcp_server.backend_auth import _resolve_strategy
 
         with patch.dict(
             os.environ,
@@ -1421,11 +1424,12 @@ class TestProbeChain:
             },
             clear=True,
         ):
-            assert _probe_strategy() == BACKEND_STRATEGY_FORWARD
+            with pytest.raises(ValueError, match="BACKEND_AUTH_STRATEGY"):
+                _resolve_strategy()
 
-    def test_explicit_strategy_overrides_probe(self):
+    def test_explicit_strategy_overrides_resolution(self):
         """BACKEND_AUTH_STRATEGY always wins, even when creds are present."""
-        from aas_mcp_server.backend_auth import _probe_strategy
+        from aas_mcp_server.backend_auth import _resolve_strategy
 
         with patch.dict(
             os.environ,
@@ -1437,24 +1441,23 @@ class TestProbeChain:
             },
             clear=True,
         ):
-            assert _probe_strategy() == BACKEND_STRATEGY_FORWARD
+            assert _resolve_strategy() == BACKEND_STRATEGY_FORWARD
 
     def test_explicit_none_strategy_not_auto_selected(self):
         """none is never auto-selected — it only appears via explicit override."""
-        from aas_mcp_server.backend_auth import _probe_strategy
+        from aas_mcp_server.backend_auth import _resolve_strategy
 
         with patch.dict(os.environ, {}, clear=True):
-            result = _probe_strategy()
+            result = _resolve_strategy()
             assert result != BACKEND_STRATEGY_NONE
 
-    def test_oauth_client_id_fallback_does_not_count_for_probe(self):
-        """OAUTH_CLIENT_ID/SECRET are NOT used for probe detection — only BACKEND_AUTH_* vars drive it.
+    def test_oauth_client_id_fallback_does_not_count_for_resolution(self):
+        """OAUTH_CLIENT_ID/SECRET are NOT considered backend-specific — only BACKEND_AUTH_* vars matter.
 
         OAUTH_* vars are inbound MCP client credentials. They must not trigger
-        client_credentials auto-selection since the probe would otherwise fire
-        for every deployment that has inbound OAuth configured.
+        backend auth errors since they are present in every inbound-OAuth deployment.
         """
-        from aas_mcp_server.backend_auth import _probe_strategy
+        from aas_mcp_server.backend_auth import _resolve_strategy
 
         with patch.dict(
             os.environ,
@@ -1464,11 +1467,11 @@ class TestProbeChain:
             },
             clear=True,
         ):
-            assert _probe_strategy() == BACKEND_STRATEGY_FORWARD
+            assert _resolve_strategy() == BACKEND_STRATEGY_FORWARD
 
     def test_missing_strategy_error_message_names_valid_strategies(self, caplog):
-        """The ValueError raised when creds are present without a strategy names valid options."""
-        from aas_mcp_server.backend_auth import _probe_strategy
+        """The ValueError raised when backend params are present without a strategy names valid options."""
+        from aas_mcp_server.backend_auth import _resolve_strategy
 
         with patch.dict(
             os.environ,
@@ -1479,16 +1482,16 @@ class TestProbeChain:
             clear=True,
         ):
             with pytest.raises(ValueError) as exc_info:
-                _probe_strategy()
+                _resolve_strategy()
         msg = str(exc_info.value)
         assert "BACKEND_AUTH_STRATEGY" in msg
         assert "client_credentials" in msg
         assert "token_exchange" in msg
 
-    def test_probe_logs_explicit_strategy_at_debug(self, caplog):
+    def test_resolve_logs_explicit_strategy_at_debug(self, caplog):
         """Explicit BACKEND_AUTH_STRATEGY is logged at DEBUG level."""
         import logging
-        from aas_mcp_server.backend_auth import _probe_strategy
+        from aas_mcp_server.backend_auth import _resolve_strategy
 
         with patch.dict(
             os.environ,
@@ -1498,14 +1501,13 @@ class TestProbeChain:
             clear=True,
         ):
             with caplog.at_level(logging.DEBUG, logger="aas_mcp_server.backend_auth"):
-                _probe_strategy()
+                _resolve_strategy()
         assert "BACKEND_AUTH_STRATEGY" in caplog.text
         assert BACKEND_STRATEGY_NONE in caplog.text
 
-    def test_partial_credentials_only_client_id_emits_warning(self, caplog):
-        """When only CLIENT_ID is set (no SECRET), a warning is logged and forward is returned."""
-        import logging
-        from aas_mcp_server.backend_auth import _probe_strategy
+    def test_partial_credentials_only_client_id_raises(self):
+        """When only CLIENT_ID is set (no SECRET), ValueError is raised (fail-closed)."""
+        from aas_mcp_server.backend_auth import _resolve_strategy
 
         with patch.dict(
             os.environ,
@@ -1514,16 +1516,12 @@ class TestProbeChain:
             },
             clear=True,
         ):
-            with caplog.at_level(logging.WARNING, logger="aas_mcp_server.backend_auth"):
-                result = _probe_strategy()
-        assert result == BACKEND_STRATEGY_FORWARD
-        assert "BACKEND_AUTH_CLIENT_SECRET" in caplog.text
-        assert "missing" in caplog.text
+            with pytest.raises(ValueError, match="BACKEND_AUTH_STRATEGY"):
+                _resolve_strategy()
 
-    def test_partial_credentials_only_client_secret_emits_warning(self, caplog):
-        """When only CLIENT_SECRET is set (no ID), a warning is logged and forward is returned."""
-        import logging
-        from aas_mcp_server.backend_auth import _probe_strategy
+    def test_partial_credentials_only_client_secret_raises(self):
+        """When only CLIENT_SECRET is set (no ID), ValueError is raised (fail-closed)."""
+        from aas_mcp_server.backend_auth import _resolve_strategy
 
         with patch.dict(
             os.environ,
@@ -1532,20 +1530,16 @@ class TestProbeChain:
             },
             clear=True,
         ):
-            with caplog.at_level(logging.WARNING, logger="aas_mcp_server.backend_auth"):
-                result = _probe_strategy()
-        assert result == BACKEND_STRATEGY_FORWARD
-        assert "BACKEND_AUTH_CLIENT_ID" in caplog.text
-        assert "missing" in caplog.text
+            with pytest.raises(ValueError, match="BACKEND_AUTH_STRATEGY"):
+                _resolve_strategy()
 
-    def test_audience_plus_oauth_creds_no_longer_selects_token_exchange(self):
-        """Regression: AUDIENCE + OAUTH_CLIENT_ID/SECRET does NOT auto-select token_exchange.
+    def test_audience_plus_oauth_creds_raises(self):
+        """AUDIENCE + OAUTH_CLIENT_ID/SECRET → ValueError (AUDIENCE is a backend-specific var).
 
-        The legacy probe path that used OAUTH_* as backend credentials and audience as the
-        discriminator has been removed. Only BACKEND_AUTH_CLIENT_ID/SECRET trigger the
-        missing-strategy error; OAUTH_* are inbound credentials and are ignored here.
+        OAUTH_* vars are inbound MCP credentials and do not trigger backend auth errors.
+        BACKEND_AUTH_AUDIENCE is a backend-specific var so it alone triggers fail-closed.
         """
-        from aas_mcp_server.backend_auth import _probe_strategy
+        from aas_mcp_server.backend_auth import _resolve_strategy
 
         with patch.dict(
             os.environ,
@@ -1556,85 +1550,56 @@ class TestProbeChain:
             },
             clear=True,
         ):
-            result = _probe_strategy()
-        assert result == BACKEND_STRATEGY_FORWARD
-        assert result != BACKEND_STRATEGY_TOKEN_EXCHANGE
+            with pytest.raises(ValueError, match="BACKEND_AUTH_STRATEGY"):
+                _resolve_strategy()
 
-    # --- Edge cases: backend-specific vars set without full credentials ---
+    # --- Fail-closed: each backend-specific var alone must raise ---
 
-    def test_audience_alone_emits_warning(self, caplog):
-        """BACKEND_AUTH_AUDIENCE alone → forward with a warning.
-
-        Audience without credentials or strategy has no effect. The warning prevents
-        silent misconfiguration (previously audience auto-selected token_exchange).
-        """
-        import logging
+    def test_token_endpoint_alone_raises(self):
+        """BACKEND_AUTH_TOKEN_ENDPOINT alone → ValueError (fail-closed)."""
         from aas_mcp_server.backend_auth import _resolve_strategy
 
         with patch.dict(
             os.environ,
-            {
-                ENV_BACKEND_AUTH_AUDIENCE: "aas-backend-client-id",
-            },
+            {ENV_BACKEND_AUTH_TOKEN_ENDPOINT: "https://idp.example.com/token"},
             clear=True,
         ):
-            with caplog.at_level(logging.WARNING, logger="aas_mcp_server.backend_auth"):
-                result = _resolve_strategy()
-        assert result == BACKEND_STRATEGY_FORWARD
-        assert "BACKEND_AUTH_AUDIENCE" in caplog.text
-        assert "BACKEND_AUTH_STRATEGY" in caplog.text
+            with pytest.raises(ValueError, match="BACKEND_AUTH_STRATEGY"):
+                _resolve_strategy()
 
-    def test_token_endpoint_alone_emits_warning(self, caplog):
-        """BACKEND_AUTH_TOKEN_ENDPOINT alone → forward with a warning.
+    def test_scope_alone_raises(self):
+        """BACKEND_AUTH_SCOPE alone → ValueError (fail-closed).
 
-        Token endpoint without credentials or strategy has no effect and indicates
-        likely incomplete configuration.
+        Scope is a backend-specific parameter: having it without an explicit
+        strategy indicates incomplete configuration.
         """
-        import logging
+        from aas_mcp_server.backend_auth import _resolve_strategy
+
+        with patch.dict(
+            os.environ,
+            {ENV_BACKEND_AUTH_SCOPE: "aas:read"},
+            clear=True,
+        ):
+            with pytest.raises(ValueError, match="BACKEND_AUTH_STRATEGY"):
+                _resolve_strategy()
+
+    def test_error_message_lists_configured_vars(self):
+        """The ValueError message lists the configured backend-specific vars."""
         from aas_mcp_server.backend_auth import _resolve_strategy
 
         with patch.dict(
             os.environ,
             {
+                ENV_BACKEND_AUTH_AUDIENCE: "aas-aud",
                 ENV_BACKEND_AUTH_TOKEN_ENDPOINT: "https://idp.example.com/token",
             },
             clear=True,
         ):
-            with caplog.at_level(logging.WARNING, logger="aas_mcp_server.backend_auth"):
-                result = _resolve_strategy()
-        assert result == BACKEND_STRATEGY_FORWARD
-        assert "BACKEND_AUTH_TOKEN_ENDPOINT" in caplog.text
-        assert "BACKEND_AUTH_STRATEGY" in caplog.text
-
-    def test_audience_plus_oauth_creds_emits_legacy_migration_warning(self, caplog):
-        """BACKEND_AUTH_AUDIENCE + OAUTH_CLIENT_ID + OAUTH_CLIENT_SECRET → forward with warning.
-
-        This matches the old legacy auto-selection pattern that has been removed.
-        A specific warning directs operators to the migration path.
-        """
-        import logging
-        from aas_mcp_server.backend_auth import _resolve_strategy
-
-        with patch.dict(
-            os.environ,
-            {
-                ENV_BACKEND_AUTH_AUDIENCE: "aas-backend-client-id",
-                ENV_OAUTH_CLIENT_ID: "mcp-client-id",
-                ENV_OAUTH_CLIENT_SECRET: "mcp-secret",
-            },
-            clear=True,
-        ):
-            with caplog.at_level(logging.WARNING, logger="aas_mcp_server.backend_auth"):
-                result = _resolve_strategy()
-        assert result == BACKEND_STRATEGY_FORWARD
-        assert "OAUTH_CLIENT_ID" in caplog.text or "legacy" in caplog.text.lower()
-        assert "BACKEND_AUTH_STRATEGY" in caplog.text
-
-    def test_resolve_strategy_is_callable_as_probe_strategy_alias(self):
-        """_probe_strategy is an alias for _resolve_strategy for backward compatibility."""
-        from aas_mcp_server.backend_auth import _probe_strategy, _resolve_strategy
-
-        assert _probe_strategy is _resolve_strategy
+            with pytest.raises(ValueError) as exc_info:
+                _resolve_strategy()
+        msg = str(exc_info.value)
+        assert ENV_BACKEND_AUTH_AUDIENCE in msg
+        assert ENV_BACKEND_AUTH_TOKEN_ENDPOINT in msg
 
 
 # ---------------------------------------------------------------------------
@@ -1767,11 +1732,17 @@ class TestTokenExchangeConfigFromEnv:
         },
         clear=True,
     )
-    def test_oauth_client_id_fallback(self):
+    def test_partial_backend_secret_with_oauth_id_raises(self):
+        """BACKEND_AUTH_CLIENT_SECRET set without BACKEND_AUTH_CLIENT_ID → ValueError.
+
+        Mixed credential pairs are never allowed: a partial backend pair cannot be
+        completed by falling back to OAUTH_CLIENT_ID. The operator must either set
+        both BACKEND_AUTH_CLIENT_ID and BACKEND_AUTH_CLIENT_SECRET, or neither.
+        """
         from aas_mcp_server.backend_auth import TokenExchangeConfig
 
-        cfg = TokenExchangeConfig.from_env()
-        assert cfg.client_id == "oauth-fallback-cid"
+        with pytest.raises(ValueError, match="BACKEND_AUTH_CLIENT_ID"):
+            TokenExchangeConfig.from_env()
 
     def test_repr_does_not_expose_client_secret(self):
         from aas_mcp_server.backend_auth import TokenExchangeConfig

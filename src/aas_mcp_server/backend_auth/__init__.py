@@ -29,9 +29,9 @@ the backend accepts. Four strategies are available:
   that use other auth mechanisms (e.g. mTLS).
 
 The strategy is selected by ``build_backend_token_provider()`` based exclusively
-on ``BACKEND_AUTH_STRATEGY``. When client credentials are configured without an
-explicit strategy, startup fails with an actionable error directing the operator
-to set ``BACKEND_AUTH_STRATEGY`` explicitly.
+on ``BACKEND_AUTH_STRATEGY``. When any backend authentication parameter is
+configured without an explicit strategy, startup fails with an actionable error
+directing the operator to set ``BACKEND_AUTH_STRATEGY`` explicitly.
 """
 
 # Public API — all names that external modules import from this package.
@@ -54,7 +54,7 @@ from ._config import (
     _resolve_token_endpoint,
 )
 from ._endpoint import _sanitize_endpoint_for_logging
-from ._factory import _probe_strategy, _resolve_strategy, build_backend_token_provider
+from ._factory import _resolve_strategy, build_backend_token_provider
 from .strategies import (
     BackendTokenProvider,
     ClientCredentialsStrategy,
@@ -82,7 +82,6 @@ __all__ = [
     "_CacheEntry",
     "_KeyedTokenCache",
     "_discover_token_endpoint",
-    "_probe_strategy",
     "_resolve_strategy",
     "_resolve_client_credentials",
     "_resolve_token_endpoint",

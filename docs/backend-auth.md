@@ -25,17 +25,25 @@ The strategy is controlled by `BACKEND_AUTH_STRATEGY`. When credentials (`BACKEN
 The server resolves the strategy at startup using this rule chain:
 
 ```
-1. BACKEND_AUTH_STRATEGY set explicitly?  → use it, no further probing
-2. BACKEND_AUTH_CLIENT_ID + BACKEND_AUTH_CLIENT_SECRET set, no explicit strategy?  → startup fails with ValueError
-3. Nothing set?  → forward (default)
+1. BACKEND_AUTH_STRATEGY set explicitly?  → use it, no further resolution
+2. Any backend-specific parameter configured without an explicit strategy?
+   (BACKEND_AUTH_CLIENT_ID, BACKEND_AUTH_CLIENT_SECRET, BACKEND_AUTH_AUDIENCE,
+    BACKEND_AUTH_TOKEN_ENDPOINT, BACKEND_AUTH_SCOPE)  → startup fails with ValueError
+3. No backend-specific parameters set?  → forward (default)
 ```
 
 `none` is never auto-selected — it must always be set explicitly.
 
-> **Breaking change — explicit strategy required when credentials are configured:**
-> If `BACKEND_AUTH_CLIENT_ID` and `BACKEND_AUTH_CLIENT_SECRET` are set but `BACKEND_AUTH_STRATEGY` is not,
-> the server **refuses to start** with a `ValueError` and an actionable error message. This prevents silent
-> misconfiguration: when OAuth credentials are present, the operator must name the intended strategy.
+> **Breaking change — explicit strategy required when any backend auth parameter is configured:**
+> If any of `BACKEND_AUTH_CLIENT_ID`, `BACKEND_AUTH_CLIENT_SECRET`, `BACKEND_AUTH_AUDIENCE`,
+> `BACKEND_AUTH_TOKEN_ENDPOINT`, or `BACKEND_AUTH_SCOPE` is set but `BACKEND_AUTH_STRATEGY` is not,
+> the server **refuses to start** with a `ValueError` and an actionable error message. This prevents
+> silent misconfiguration: when any backend auth parameter is present, the operator must name the
+> intended strategy explicitly.
+>
+> Inbound OAuth configuration (`OAUTH_CLIENT_ID`, `OAUTH_CLIENT_SECRET`, `OAUTH_ISSUER_URL`)
+> is **not** considered here — those are MCP server credentials for inbound client authentication
+> and must never trigger backend auth errors.
 >
 > **Migration:** Set `BACKEND_AUTH_STRATEGY` explicitly:
 > - For token exchange (user identity preserved): `BACKEND_AUTH_STRATEGY=token_exchange`
@@ -55,7 +63,7 @@ INFO  Backend auth: token_exchange (RFC 8693) — endpoint=https://idp.example.c
 Or for the default:
 
 ```
-INFO  Backend auth: forward (default — no credentials configured). To use a token-issuing strategy, set BACKEND_AUTH_STRATEGY and the required credentials.
+INFO  Backend auth: forward (default — no backend auth configuration). To use a token-issuing strategy, set BACKEND_AUTH_STRATEGY and the required credentials.
 ```
 
 ---
@@ -179,12 +187,15 @@ This strategy must be set explicitly — it is never auto-selected.
 
 | Variable | Description |
 |---|---|
-| `BACKEND_AUTH_STRATEGY` | **Required when credentials are configured.** Explicit strategy selection: `forward`, `token_exchange`, `client_credentials`, `none`. When `BACKEND_AUTH_CLIENT_ID` and `BACKEND_AUTH_CLIENT_SECRET` are set without this variable, the server refuses to start with an actionable error. |
+| `BACKEND_AUTH_STRATEGY` | **Required when any backend auth parameter is configured.** Explicit strategy selection: `forward`, `token_exchange`, `client_credentials`, `none`. When any of `BACKEND_AUTH_CLIENT_ID`, `BACKEND_AUTH_CLIENT_SECRET`, `BACKEND_AUTH_AUDIENCE`, `BACKEND_AUTH_TOKEN_ENDPOINT`, or `BACKEND_AUTH_SCOPE` are set without this variable, the server refuses to start with an actionable error. |
 | `BACKEND_AUTH_CLIENT_ID` | Client ID for token exchange or client credentials. Takes precedence over `OAUTH_CLIENT_ID`. |
 | `BACKEND_AUTH_CLIENT_SECRET` | Client secret for token exchange or client credentials. Takes precedence over `OAUTH_CLIENT_SECRET`. |
 | `BACKEND_AUTH_AUDIENCE` | Required for `token_exchange` (the AAS backend's OAuth client ID). Optional for `client_credentials` (some IdPs such as Auth0 and SAP IAS require it; others do not). |
 | `BACKEND_AUTH_TOKEN_ENDPOINT` | Token endpoint URL. When not set, discovered from `OAUTH_ISSUER_URL` via OIDC metadata. |
 | `BACKEND_AUTH_SCOPE` | Space-separated scopes to include in the token request. Optional for both `token_exchange` and `client_credentials`. |
+
+> **Production recommendation:** Use HTTPS (`https://`) for all token endpoint URLs to protect client
+> credentials and tokens in transit. HTTP (`http://`) is accepted for local development only.
 
 ---
 
@@ -295,12 +306,14 @@ INFO  Backend auth: forward — inbound MCP token forwarded as-is to AAS
 
 If `forward` was selected but you expected `token_exchange` or `client_credentials`, verify that `BACKEND_AUTH_STRATEGY` is set. With credentials present but no explicit strategy, the server now refuses to start rather than silently picking the wrong one.
 
-### Server refuses to start with a ValueError — credentials without strategy
+### Server refuses to start with a ValueError — backend params without strategy
 
-You have `BACKEND_AUTH_CLIENT_ID` and `BACKEND_AUTH_CLIENT_SECRET` set but `BACKEND_AUTH_STRATEGY` is not set:
+One or more backend authentication parameters (`BACKEND_AUTH_CLIENT_ID`,
+`BACKEND_AUTH_CLIENT_SECRET`, `BACKEND_AUTH_AUDIENCE`, `BACKEND_AUTH_TOKEN_ENDPOINT`,
+or `BACKEND_AUTH_SCOPE`) are set but `BACKEND_AUTH_STRATEGY` is not:
 ```
-ValueError: BACKEND_AUTH_STRATEGY is not set but BACKEND_AUTH_CLIENT_ID and
-BACKEND_AUTH_CLIENT_SECRET are configured. Set BACKEND_AUTH_STRATEGY explicitly
+ValueError: BACKEND_AUTH_STRATEGY is not set but backend authentication parameters are configured:
+BACKEND_AUTH_CLIENT_ID, BACKEND_AUTH_CLIENT_SECRET. Set BACKEND_AUTH_STRATEGY explicitly
 to one of: client_credentials, forward, none, token_exchange.
 ```
 Fix: set `BACKEND_AUTH_STRATEGY=token_exchange` or `BACKEND_AUTH_STRATEGY=client_credentials`.

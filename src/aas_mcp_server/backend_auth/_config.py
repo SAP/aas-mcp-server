@@ -103,28 +103,57 @@ def _resolve_token_endpoint(strategy_name: str) -> str:
 
 
 def _resolve_client_credentials(strategy_label: str) -> tuple[str, str]:
-    """Resolve client_id and client_secret from env vars (with OAUTH_* fallbacks)."""
-    client_id = (
-        os.getenv(ENV_BACKEND_AUTH_CLIENT_ID, "").strip()
-        or os.getenv(ENV_OAUTH_CLIENT_ID, "").strip()
-        or None
-    )
-    client_secret = (
-        os.getenv(ENV_BACKEND_AUTH_CLIENT_SECRET, "").strip()
-        or os.getenv(ENV_OAUTH_CLIENT_SECRET, "").strip()
-        or None
-    )
-    if not client_id:
+    """Resolve client_id and client_secret from env vars.
+
+    Resolution rules:
+    - If either BACKEND_AUTH_CLIENT_ID or BACKEND_AUTH_CLIENT_SECRET is set,
+      both must be set. Partial backend credential pairs are rejected — mixing
+      a backend ID with an inbound OAuth secret (or vice versa) is never allowed.
+    - If neither backend credential is set, fall back to the complete
+      OAUTH_CLIENT_ID + OAUTH_CLIENT_SECRET pair.
+    - If neither pair is complete, raise ValueError with an actionable message.
+
+    Credentials from different sources are never mixed.
+    """
+    backend_id = os.getenv(ENV_BACKEND_AUTH_CLIENT_ID, "").strip() or None
+    backend_secret = os.getenv(ENV_BACKEND_AUTH_CLIENT_SECRET, "").strip() or None
+
+    if backend_id or backend_secret:
+        # Backend credentials are (partially) configured — require both explicitly.
+        if not backend_id:
+            raise ValueError(
+                f"{strategy_label} requires a client ID. "
+                "BACKEND_AUTH_CLIENT_SECRET is set but BACKEND_AUTH_CLIENT_ID is missing. "
+                "Set both BACKEND_AUTH_CLIENT_ID and BACKEND_AUTH_CLIENT_SECRET, "
+                "or remove BACKEND_AUTH_CLIENT_SECRET to fall back to OAUTH_CLIENT_ID/SECRET."
+            )
+        if not backend_secret:
+            raise ValueError(
+                f"{strategy_label} requires a client secret. "
+                "BACKEND_AUTH_CLIENT_ID is set but BACKEND_AUTH_CLIENT_SECRET is missing. "
+                "Set both BACKEND_AUTH_CLIENT_ID and BACKEND_AUTH_CLIENT_SECRET, "
+                "or remove BACKEND_AUTH_CLIENT_ID to fall back to OAUTH_CLIENT_ID/SECRET."
+            )
+        return backend_id, backend_secret
+
+    # No backend credentials configured — fall back to the inbound OAuth pair.
+    oauth_id = os.getenv(ENV_OAUTH_CLIENT_ID, "").strip() or None
+    oauth_secret = os.getenv(ENV_OAUTH_CLIENT_SECRET, "").strip() or None
+
+    if not oauth_id:
         raise ValueError(
             f"{strategy_label} requires a client ID. "
-            "Set BACKEND_AUTH_CLIENT_ID (or OAUTH_CLIENT_ID as fallback)."
+            "Set BACKEND_AUTH_CLIENT_ID and BACKEND_AUTH_CLIENT_SECRET, "
+            "or set OAUTH_CLIENT_ID and OAUTH_CLIENT_SECRET as a fallback pair."
         )
-    if not client_secret:
+    if not oauth_secret:
         raise ValueError(
             f"{strategy_label} requires a client secret. "
-            "Set BACKEND_AUTH_CLIENT_SECRET (or OAUTH_CLIENT_SECRET as fallback)."
+            "OAUTH_CLIENT_ID is set but OAUTH_CLIENT_SECRET is missing. "
+            "Set BACKEND_AUTH_CLIENT_ID and BACKEND_AUTH_CLIENT_SECRET, "
+            "or complete the fallback pair by also setting OAUTH_CLIENT_SECRET."
         )
-    return client_id, client_secret
+    return oauth_id, oauth_secret
 
 
 @dataclass

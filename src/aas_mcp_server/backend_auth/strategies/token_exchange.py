@@ -61,7 +61,7 @@ class TokenExchangeStrategy:
         self.client_secret = client_secret
         self.audience = audience
         self.scope = scope
-        self._http_client = httpx2.AsyncClient()
+        self._http_client = httpx2.AsyncClient(timeout=5.0)
         self._cache = _KeyedTokenCache(strategy=BACKEND_STRATEGY_TOKEN_EXCHANGE)
 
     async def get_token(self) -> str | None:
