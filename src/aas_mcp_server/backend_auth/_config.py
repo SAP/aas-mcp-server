@@ -70,7 +70,7 @@ def _discover_token_endpoint(issuer_url: str) -> str:
     logger.debug(
         "OIDC discovery: token_endpoint=%s (from %s)",
         _sanitize_endpoint_for_logging(token_endpoint),
-        discovery_url,
+        _sanitize_endpoint_for_logging(discovery_url),
     )
     return token_endpoint
 
@@ -190,7 +190,7 @@ class TokenExchangeConfig:
             f"audience={self.audience!r}, "
             f"client_id={self.client_id!r}, "
             f"client_secret='[REDACTED]', "
-            f"token_endpoint={self.token_endpoint!r}, "
+            f"token_endpoint={_sanitize_endpoint_for_logging(self.token_endpoint)!r}, "
             f"scope={self.scope!r}"
             f")"
         )
@@ -235,7 +235,7 @@ class ClientCredentialsConfig:
             f"ClientCredentialsConfig("
             f"client_id={self.client_id!r}, "
             f"client_secret='[REDACTED]', "
-            f"token_endpoint={self.token_endpoint!r}, "
+            f"token_endpoint={_sanitize_endpoint_for_logging(self.token_endpoint)!r}, "
             f"scope={self.scope!r}, "
             f"audience={self.audience!r}"
             f")"
