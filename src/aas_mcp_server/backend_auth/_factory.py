@@ -37,7 +37,6 @@ from aas_mcp_server.constants import (
     BACKEND_STRATEGY_CLIENT_CREDENTIALS,
     BACKEND_STRATEGY_FORWARD,
     BACKEND_STRATEGY_NONE,
-    BACKEND_STRATEGY_TOKEN_EXCHANGE,
     ENV_BACKEND_AUTH_AUDIENCE,
     ENV_BACKEND_AUTH_CLIENT_ID,
     ENV_BACKEND_AUTH_CLIENT_SECRET,
@@ -108,8 +107,12 @@ def _resolve_strategy() -> str:
         )
 
     if has_client_id or has_client_secret:
-        missing = "BACKEND_AUTH_CLIENT_SECRET" if has_client_id else "BACKEND_AUTH_CLIENT_ID"
-        present = "BACKEND_AUTH_CLIENT_ID" if has_client_id else "BACKEND_AUTH_CLIENT_SECRET"
+        missing = (
+            "BACKEND_AUTH_CLIENT_SECRET" if has_client_id else "BACKEND_AUTH_CLIENT_ID"
+        )
+        present = (
+            "BACKEND_AUTH_CLIENT_ID" if has_client_id else "BACKEND_AUTH_CLIENT_SECRET"
+        )
         logger.warning(
             "Backend auth: %s is set but %s is missing — falling back to forward. "
             "Set both and also set BACKEND_AUTH_STRATEGY to configure a token-issuing strategy.",
@@ -230,8 +233,7 @@ def build_backend_token_provider() -> BackendTokenProvider:
     # token_exchange
     cfg_te = TokenExchangeConfig.from_env()
     logger.info(
-        "Backend auth: token_exchange (RFC 8693) — "
-        "endpoint=%s audience=%s scope=%s",
+        "Backend auth: token_exchange (RFC 8693) — endpoint=%s audience=%s scope=%s",
         _sanitize_endpoint_for_logging(cfg_te.token_endpoint),
         cfg_te.audience,
         cfg_te.scope or "<not set>",

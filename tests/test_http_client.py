@@ -227,7 +227,6 @@ class TestBuildAsyncClient:
                 build_async_client(TEST_BASE_URL)
 
 
-
 class TestBearerTokenAuth:
     """Tests for BearerTokenAuth.async_auth_flow."""
 
@@ -318,7 +317,6 @@ class TestBearerTokenAuth:
         await self._run_auth_flow(BearerTokenAuth())
 
         mock_get_http_headers.assert_not_called()
-
 
     @pytest.mark.asyncio
     async def test_injects_bearer_token_when_provider_returns_token(self):
@@ -411,6 +409,7 @@ class TestBearerTokenAuth:
 # accept the same JWT — no token exchange or client credentials needed.
 # ---------------------------------------------------------------------------
 
+
 class TestForwardStrategyEndToEnd:
     """Full-path tests: ForwardStrategy wired into BearerTokenAuth."""
 
@@ -432,24 +431,36 @@ class TestForwardStrategyEndToEnd:
         mock_token = MagicMock()
         mock_token.token = inbound_jwt
 
-        with patch("aas_mcp_server.backend_auth.strategies.forward.get_access_token", return_value=mock_token):
+        with patch(
+            "aas_mcp_server.backend_auth.strategies.forward.get_access_token",
+            return_value=mock_token,
+        ):
             from aas_mcp_server.backend_auth import ForwardStrategy
+
             auth = BearerTokenAuth(provider=ForwardStrategy())
             request = await self._run_auth_flow(auth)
 
-        assert request.headers[HEADER_AUTHORIZATION] == AUTH_BEARER_FORMAT.format(token=inbound_jwt)
+        assert request.headers[HEADER_AUTHORIZATION] == AUTH_BEARER_FORMAT.format(
+            token=inbound_jwt
+        )
 
     @pytest.mark.asyncio
     @patch("aas_mcp_server.http_client.get_http_headers", return_value={})
-    async def test_no_inbound_token_means_no_auth_header_on_aas_request(self, _mock_headers):
+    async def test_no_inbound_token_means_no_auth_header_on_aas_request(
+        self, _mock_headers
+    ):
         """When the MCP client sent no token, the AAS request has no Authorization header.
 
         This can happen on unauthenticated MCP transports (stdio) or when the
         inbound auth middleware is not configured. The AAS backend then decides
         whether to allow or reject the unauthenticated request.
         """
-        with patch("aas_mcp_server.backend_auth.strategies.forward.get_access_token", return_value=None):
+        with patch(
+            "aas_mcp_server.backend_auth.strategies.forward.get_access_token",
+            return_value=None,
+        ):
             from aas_mcp_server.backend_auth import ForwardStrategy
+
             auth = BearerTokenAuth(provider=ForwardStrategy())
             request = await self._run_auth_flow(auth)
 
@@ -469,6 +480,7 @@ class TestForwardStrategyEndToEnd:
             return t
 
         from aas_mcp_server.backend_auth import ForwardStrategy
+
         strategy = ForwardStrategy()
         strategy.get_token = _get_token_side_effect
 
@@ -477,8 +489,12 @@ class TestForwardStrategyEndToEnd:
         req1 = await self._run_auth_flow(auth)
         req2 = await self._run_auth_flow(auth)
 
-        assert req1.headers[HEADER_AUTHORIZATION] == AUTH_BEARER_FORMAT.format(token="token-first-call")
-        assert req2.headers[HEADER_AUTHORIZATION] == AUTH_BEARER_FORMAT.format(token="token-second-call")
+        assert req1.headers[HEADER_AUTHORIZATION] == AUTH_BEARER_FORMAT.format(
+            token="token-first-call"
+        )
+        assert req2.headers[HEADER_AUTHORIZATION] == AUTH_BEARER_FORMAT.format(
+            token="token-second-call"
+        )
         assert call_count == 2
 
     @pytest.mark.asyncio
@@ -495,17 +511,26 @@ class TestForwardStrategyEndToEnd:
         mock_token = MagicMock()
         mock_token.token = expired_jwt
 
-        with patch("aas_mcp_server.backend_auth.strategies.forward.get_access_token", return_value=mock_token):
+        with patch(
+            "aas_mcp_server.backend_auth.strategies.forward.get_access_token",
+            return_value=mock_token,
+        ):
             from aas_mcp_server.backend_auth import ForwardStrategy
+
             auth = BearerTokenAuth(provider=ForwardStrategy())
             request = await self._run_auth_flow(auth)
 
         # ForwardStrategy forwards it — the AAS backend will return 401
-        assert request.headers[HEADER_AUTHORIZATION] == AUTH_BEARER_FORMAT.format(token=expired_jwt)
+        assert request.headers[HEADER_AUTHORIZATION] == AUTH_BEARER_FORMAT.format(
+            token=expired_jwt
+        )
 
     @pytest.mark.asyncio
     @patch.dict(os.environ, {ENV_AAS_FORWARD_HEADERS: '["x-tenant-id"]'}, clear=True)
-    @patch("aas_mcp_server.http_client.get_http_headers", return_value={"x-tenant-id": "tenant-acme"})
+    @patch(
+        "aas_mcp_server.http_client.get_http_headers",
+        return_value={"x-tenant-id": "tenant-acme"},
+    )
     async def test_shared_idp_with_forwarded_tenant_header(self, _mock_headers):
         """Shared-IdP setup: JWT forwarded AND a custom inbound header forwarded to AAS.
 
@@ -516,14 +541,19 @@ class TestForwardStrategyEndToEnd:
         mock_token = MagicMock()
         mock_token.token = inbound_jwt
 
-        with patch("aas_mcp_server.backend_auth.strategies.forward.get_access_token", return_value=mock_token):
+        with patch(
+            "aas_mcp_server.backend_auth.strategies.forward.get_access_token",
+            return_value=mock_token,
+        ):
             client = build_async_client(TEST_BASE_URL)
             request = client.build_request("GET", "/shells")
             flow = client.auth.async_auth_flow(request)
             await flow.__anext__()
             await flow.aclose()
 
-        assert request.headers[HEADER_AUTHORIZATION] == AUTH_BEARER_FORMAT.format(token=inbound_jwt)
+        assert request.headers[HEADER_AUTHORIZATION] == AUTH_BEARER_FORMAT.format(
+            token=inbound_jwt
+        )
         assert request.headers["x-tenant-id"] == "tenant-acme"
 
     @pytest.mark.asyncio
@@ -534,12 +564,17 @@ class TestForwardStrategyEndToEnd:
         mock_token = MagicMock()
         mock_token.token = inbound_jwt
 
-        with patch("aas_mcp_server.backend_auth.strategies.forward.get_access_token", return_value=mock_token):
+        with patch(
+            "aas_mcp_server.backend_auth.strategies.forward.get_access_token",
+            return_value=mock_token,
+        ):
             # No provider passed — should default to ForwardStrategy
             auth = BearerTokenAuth()
             request = await self._run_auth_flow(auth)
 
-        assert request.headers[HEADER_AUTHORIZATION] == AUTH_BEARER_FORMAT.format(token=inbound_jwt)
+        assert request.headers[HEADER_AUTHORIZATION] == AUTH_BEARER_FORMAT.format(
+            token=inbound_jwt
+        )
 
 
 class TestConstants:

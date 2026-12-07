@@ -220,7 +220,9 @@ class ClientCredentialsConfig:
         )
 
         token_endpoint = _resolve_token_endpoint("client_credentials")
-        client_id, client_secret = _resolve_client_credentials("Client credentials strategy")
+        client_id, client_secret = _resolve_client_credentials(
+            "Client credentials strategy"
+        )
         scope = os.getenv(ENV_BACKEND_AUTH_SCOPE, "").strip() or None
         audience = os.getenv(ENV_BACKEND_AUTH_AUDIENCE, "").strip() or None
         return cls(
