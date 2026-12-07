@@ -16,7 +16,7 @@ MCP Client → AAS MCP Server → AAS Backend (REST API)
              goes here
 ```
 
-The strategy is controlled by `BACKEND_AUTH_STRATEGY`. When credentials (`BACKEND_AUTH_CLIENT_ID` + `BACKEND_AUTH_CLIENT_SECRET`) are configured, `BACKEND_AUTH_STRATEGY` must be set explicitly — the server refuses to start without it. When no credentials are configured, the default strategy is `forward`.
+The strategy is controlled exclusively by `BACKEND_AUTH_STRATEGY`. When any backend authentication parameter is configured (`BACKEND_AUTH_CLIENT_ID`, `BACKEND_AUTH_CLIENT_SECRET`, `BACKEND_AUTH_AUDIENCE`, `BACKEND_AUTH_TOKEN_ENDPOINT`, or `BACKEND_AUTH_SCOPE`), `BACKEND_AUTH_STRATEGY` must be set explicitly — the server refuses to start without it. When none of these parameters are configured, the default strategy is `forward`. Inbound OAuth configuration (`OAUTH_CLIENT_ID`, `OAUTH_CLIENT_SECRET`, `OAUTH_ISSUER_URL`) does not affect backend strategy selection.
 
 ---
 

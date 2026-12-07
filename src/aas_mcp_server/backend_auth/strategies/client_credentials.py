@@ -6,6 +6,7 @@ import logging
 import httpx2
 
 from aas_mcp_server.constants import (
+    BACKEND_AUTH_HTTP_TIMEOUT,
     BACKEND_STRATEGY_CLIENT_CREDENTIALS,
     OAUTH_GRANT_CLIENT_CREDENTIALS,
 )
@@ -59,7 +60,7 @@ class ClientCredentialsStrategy:
         self.client_secret = client_secret
         self.scope = scope
         self.audience = audience
-        self._http_client = httpx2.AsyncClient(timeout=5.0)
+        self._http_client = httpx2.AsyncClient(timeout=BACKEND_AUTH_HTTP_TIMEOUT)
         self._cache = _KeyedTokenCache(strategy=BACKEND_STRATEGY_CLIENT_CREDENTIALS)
 
     async def get_token(self) -> str | None:
