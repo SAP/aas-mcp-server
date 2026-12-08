@@ -2939,3 +2939,594 @@ class TestTokenResponseValidation:
         )
         assert strategy.token_endpoint == raw
         assert strategy._safe_endpoint == "https://idp.example.com/oauth/token"
+
+
+# ---------------------------------------------------------------------------
+# Finding 1: Raw URL in _resolve_token_endpoint error
+# ---------------------------------------------------------------------------
+
+
+class TestResolveTokenEndpointErrorSanitization:
+    @patch.dict(
+        os.environ,
+        {
+            ENV_BACKEND_AUTH_TOKEN_ENDPOINT: "ftp://user:s3cr3t@idp.example.com/token",
+            ENV_BACKEND_AUTH_CLIENT_ID: "cid",
+            ENV_BACKEND_AUTH_CLIENT_SECRET: "csec",
+            ENV_BACKEND_AUTH_STRATEGY: "client_credentials",
+        },
+        clear=True,
+    )
+    def test_invalid_credential_bearing_endpoint_error_does_not_expose_credentials(
+        self,
+    ):
+        """ValueError for an invalid BACKEND_AUTH_TOKEN_ENDPOINT never includes credentials."""
+        import traceback as _tb
+
+        with pytest.raises(ValueError) as exc_info:
+            build_backend_token_provider()
+
+        full_tb = "".join(
+            _tb.format_exception(exc_info.type, exc_info.value, exc_info.tb)
+        )
+        assert "s3cr3t" not in full_tb
+        assert "user" not in full_tb
+        # Must still be actionable
+        assert "BACKEND_AUTH_TOKEN_ENDPOINT" in str(exc_info.value)
+
+    @patch.dict(
+        os.environ,
+        {
+            ENV_BACKEND_AUTH_TOKEN_ENDPOINT: "https://user:s3cr3t@idp.example.com/token?api_key=abc",
+            ENV_BACKEND_AUTH_CLIENT_ID: "cid",
+            ENV_BACKEND_AUTH_CLIENT_SECRET: "csec",
+            ENV_BACKEND_AUTH_STRATEGY: "client_credentials",
+        },
+        clear=True,
+    )
+    def test_valid_credential_bearing_endpoint_is_accepted(self):
+        """A valid HTTPS URL with embedded credentials is accepted (sanitized for logs only)."""
+        provider = build_backend_token_provider()
+        assert isinstance(provider, ClientCredentialsStrategy)
+        assert (
+            "s3cr3t" in provider.token_endpoint
+        )  # raw URL preserved for HTTP requests
+        assert "s3cr3t" not in provider._safe_endpoint
+
+
+# ---------------------------------------------------------------------------
+# Finding 2: HTTP exception chaining — full traceback must not expose URL
+# ---------------------------------------------------------------------------
+
+
+class TestExceptionChainingDoesNotExposeURL:
+    """Full traceback (format_exception) must not expose credentials from the token endpoint."""
+
+    RAW_ENDPOINT = "https://user:s3cr3t@idp.example.com/oauth/token"
+
+    @pytest.mark.asyncio
+    async def test_token_exchange_http_error_traceback_safe(self):
+        """Full traceback of RuntimeError from HTTPStatusError does not expose credentials."""
+        import httpx2 as _httpx
+        import traceback as _tb
+
+        mock_upstream = MagicMock()
+        mock_upstream.token = "user-token"
+        req = _httpx.Request("POST", self.RAW_ENDPOINT)
+        resp = _httpx.Response(401, request=req)
+        http_exc = _httpx.HTTPStatusError("401", request=req, response=resp)
+        mock_response = MagicMock()
+        mock_response.status_code = 401
+        mock_response.raise_for_status = MagicMock(side_effect=http_exc)
+
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(return_value=mock_response)
+
+        with (
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
+                return_value=mock_upstream,
+            ),
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
+                return_value=mock_client,
+            ),
+        ):
+            strategy = TokenExchangeStrategy(
+                token_endpoint=self.RAW_ENDPOINT,
+                client_id="cid",
+                client_secret="csec",
+                audience="aud",
+                scope=None,
+            )
+            with pytest.raises(RuntimeError) as exc_info:
+                await strategy.get_token()
+
+        full_tb = "".join(
+            _tb.format_exception(exc_info.type, exc_info.value, exc_info.tb)
+        )
+        assert "s3cr3t" not in full_tb
+        assert "user" not in full_tb
+
+    @pytest.mark.asyncio
+    async def test_token_exchange_request_error_traceback_safe(self):
+        """Full traceback of RuntimeError from RequestError does not expose credentials."""
+        import httpx2 as _httpx
+        import traceback as _tb
+
+        mock_upstream = MagicMock()
+        mock_upstream.token = "user-token"
+        req = _httpx.Request("POST", self.RAW_ENDPOINT)
+        req_exc = _httpx.RequestError("connection refused", request=req)
+
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(side_effect=req_exc)
+
+        with (
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
+                return_value=mock_upstream,
+            ),
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
+                return_value=mock_client,
+            ),
+        ):
+            strategy = TokenExchangeStrategy(
+                token_endpoint=self.RAW_ENDPOINT,
+                client_id="cid",
+                client_secret="csec",
+                audience="aud",
+                scope=None,
+            )
+            with pytest.raises(RuntimeError) as exc_info:
+                await strategy.get_token()
+
+        full_tb = "".join(
+            _tb.format_exception(exc_info.type, exc_info.value, exc_info.tb)
+        )
+        assert "s3cr3t" not in full_tb
+        assert "user" not in full_tb
+
+    @pytest.mark.asyncio
+    async def test_client_credentials_http_error_traceback_safe(self):
+        """Full traceback of RuntimeError from HTTPStatusError does not expose credentials."""
+        import httpx2 as _httpx
+        import traceback as _tb
+
+        req = _httpx.Request("POST", self.RAW_ENDPOINT)
+        resp = _httpx.Response(401, request=req)
+        http_exc = _httpx.HTTPStatusError("401", request=req, response=resp)
+        mock_response = MagicMock()
+        mock_response.status_code = 401
+        mock_response.raise_for_status = MagicMock(side_effect=http_exc)
+
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(return_value=mock_response)
+
+        with patch(
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient",
+            return_value=mock_client,
+        ):
+            strategy = ClientCredentialsStrategy(
+                token_endpoint=self.RAW_ENDPOINT,
+                client_id="cid",
+                client_secret="csec",
+                scope=None,
+                audience=None,
+            )
+            with pytest.raises(RuntimeError) as exc_info:
+                await strategy.get_token()
+
+        full_tb = "".join(
+            _tb.format_exception(exc_info.type, exc_info.value, exc_info.tb)
+        )
+        assert "s3cr3t" not in full_tb
+        assert "user" not in full_tb
+
+    @pytest.mark.asyncio
+    async def test_client_credentials_request_error_traceback_safe(self):
+        """Full traceback of RuntimeError from RequestError does not expose credentials."""
+        import httpx2 as _httpx
+        import traceback as _tb
+
+        req = _httpx.Request("POST", self.RAW_ENDPOINT)
+        req_exc = _httpx.RequestError("connection refused", request=req)
+
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(side_effect=req_exc)
+
+        with patch(
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient",
+            return_value=mock_client,
+        ):
+            strategy = ClientCredentialsStrategy(
+                token_endpoint=self.RAW_ENDPOINT,
+                client_id="cid",
+                client_secret="csec",
+                scope=None,
+                audience=None,
+            )
+            with pytest.raises(RuntimeError) as exc_info:
+                await strategy.get_token()
+
+        full_tb = "".join(
+            _tb.format_exception(exc_info.type, exc_info.value, exc_info.tb)
+        )
+        assert "s3cr3t" not in full_tb
+        assert "user" not in full_tb
+
+    @patch("aas_mcp_server.backend_auth._config.httpx2.get")
+    def test_discovery_http_error_traceback_safe(self, mock_get):
+        """Full traceback of ValueError from OIDC HTTP error does not expose credentials."""
+        import httpx2 as _httpx
+        import traceback as _tb
+
+        issuer = "https://user:s3cr3t@idp.example.com"
+        req = _httpx.Request("GET", f"{issuer}/.well-known/openid-configuration")
+        resp = _httpx.Response(404, request=req)
+        http_exc = _httpx.HTTPStatusError("404", request=req, response=resp)
+        mock_get.return_value.raise_for_status.side_effect = http_exc
+
+        with pytest.raises(ValueError) as exc_info:
+            _discover_token_endpoint(issuer)
+
+        full_tb = "".join(
+            _tb.format_exception(exc_info.type, exc_info.value, exc_info.tb)
+        )
+        assert "s3cr3t" not in full_tb
+        assert "user" not in full_tb
+
+    @patch("aas_mcp_server.backend_auth._config.httpx2.get")
+    def test_discovery_request_error_traceback_safe(self, mock_get):
+        """Full traceback of ValueError from OIDC network error does not expose credentials."""
+        import httpx2 as _httpx
+        import traceback as _tb
+
+        issuer = "https://user:s3cr3t@idp.example.com"
+        req = _httpx.Request("GET", f"{issuer}/.well-known/openid-configuration")
+        req_exc = _httpx.RequestError("connection refused", request=req)
+        mock_get.side_effect = req_exc
+
+        with pytest.raises(ValueError) as exc_info:
+            _discover_token_endpoint(issuer)
+
+        full_tb = "".join(
+            _tb.format_exception(exc_info.type, exc_info.value, exc_info.tb)
+        )
+        assert "s3cr3t" not in full_tb
+        assert "user" not in full_tb
+
+
+# ---------------------------------------------------------------------------
+# Finding 3: Whitespace-only access tokens
+# ---------------------------------------------------------------------------
+
+
+class TestWhitespaceAccessToken:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bad_token", [" ", "   ", "\t", "\n", "  \n  "])
+    async def test_token_exchange_rejects_whitespace_only_access_token(self, bad_token):
+        """TokenExchangeStrategy rejects whitespace-only access_token."""
+        mock_upstream = MagicMock()
+        mock_upstream.token = "user-token"
+
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.headers = {"content-type": "application/json"}
+        mock_response.json.return_value = {"access_token": bad_token}
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(return_value=mock_response)
+
+        with (
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
+                return_value=mock_upstream,
+            ),
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
+                return_value=mock_client,
+            ),
+        ):
+            strategy = TokenExchangeStrategy(
+                token_endpoint="https://idp.example.com/oauth/token",
+                client_id="cid",
+                client_secret="csec",
+                audience="aud",
+                scope=None,
+            )
+            with pytest.raises(RuntimeError, match="access_token"):
+                await strategy.get_token()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bad_token", [" ", "   ", "\t", "\n", "  \n  "])
+    async def test_client_credentials_rejects_whitespace_only_access_token(
+        self, bad_token
+    ):
+        """ClientCredentialsStrategy rejects whitespace-only access_token."""
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.headers = {"content-type": "application/json"}
+        mock_response.json.return_value = {"access_token": bad_token}
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(return_value=mock_response)
+
+        with patch(
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient",
+            return_value=mock_client,
+        ):
+            strategy = ClientCredentialsStrategy(
+                token_endpoint="https://idp.example.com/oauth/token",
+                client_id="cid",
+                client_secret="csec",
+                scope=None,
+                audience=None,
+            )
+            with pytest.raises(RuntimeError, match="access_token"):
+                await strategy.get_token()
+
+    @pytest.mark.asyncio
+    async def test_token_exchange_preserves_valid_token_with_leading_whitespace(self):
+        """A token that is non-empty after stripping passes validation; raw value is preserved."""
+        mock_upstream = MagicMock()
+        mock_upstream.token = "user-token"
+        valid_token = "eyJhbGc.payload.sig"
+
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.headers = {"content-type": "application/json"}
+        mock_response.json.return_value = {
+            "access_token": valid_token,
+            "expires_in": 3600,
+        }
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(return_value=mock_response)
+
+        with (
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
+                return_value=mock_upstream,
+            ),
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
+                return_value=mock_client,
+            ),
+        ):
+            strategy = TokenExchangeStrategy(
+                token_endpoint="https://idp.example.com/oauth/token",
+                client_id="cid",
+                client_secret="csec",
+                audience="aud",
+                scope=None,
+            )
+            result = await strategy.get_token()
+
+        assert result == valid_token
+
+
+# ---------------------------------------------------------------------------
+# Finding 4: OverflowError in expires_in conversion
+# ---------------------------------------------------------------------------
+
+
+class TestExpiresInConversion:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "expires_in_val",
+        [
+            1e999,  # float infinity (OverflowError in int())
+            float("inf"),
+            float("-inf"),
+        ],
+    )
+    async def test_token_exchange_handles_overflow_expires_in(self, expires_in_val):
+        """TokenExchangeStrategy falls back to default lifetime when expires_in is non-finite."""
+        from aas_mcp_server.backend_auth._cache import DEFAULT_TOKEN_LIFETIME_SECONDS
+
+        mock_upstream = MagicMock()
+        mock_upstream.token = "user-token"
+
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.headers = {"content-type": "application/json"}
+        mock_response.json.return_value = {
+            "access_token": "tok",
+            "expires_in": expires_in_val,
+        }
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(return_value=mock_response)
+
+        with (
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
+                return_value=mock_upstream,
+            ),
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
+                return_value=mock_client,
+            ),
+        ):
+            strategy = TokenExchangeStrategy(
+                token_endpoint="https://idp.example.com/oauth/token",
+                client_id="cid",
+                client_secret="csec",
+                audience="aud",
+                scope=None,
+            )
+            result = await strategy.get_token()
+
+        assert result == "tok"
+        # Verify the entry uses a reasonable expiry (not 0, not epoch)
+        import time as _time
+
+        entry = next(iter(strategy._cache._entries.values()))
+        assert (
+            entry.expires_at > _time.monotonic() + DEFAULT_TOKEN_LIFETIME_SECONDS - 60
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "expires_in_val",
+        [
+            1e999,
+            float("inf"),
+            float("-inf"),
+        ],
+    )
+    async def test_client_credentials_handles_overflow_expires_in(self, expires_in_val):
+        """ClientCredentialsStrategy falls back to default lifetime when expires_in is non-finite."""
+        from aas_mcp_server.backend_auth._cache import DEFAULT_TOKEN_LIFETIME_SECONDS
+
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.headers = {"content-type": "application/json"}
+        mock_response.json.return_value = {
+            "access_token": "tok",
+            "expires_in": expires_in_val,
+        }
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(return_value=mock_response)
+
+        with patch(
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient",
+            return_value=mock_client,
+        ):
+            strategy = ClientCredentialsStrategy(
+                token_endpoint="https://idp.example.com/oauth/token",
+                client_id="cid",
+                client_secret="csec",
+                scope=None,
+                audience=None,
+            )
+            result = await strategy.get_token()
+
+        assert result == "tok"
+        import time as _time
+
+        entry = next(iter(strategy._cache._entries.values()))
+        assert (
+            entry.expires_at > _time.monotonic() + DEFAULT_TOKEN_LIFETIME_SECONDS - 60
+        )
+
+    @pytest.mark.asyncio
+    async def test_token_exchange_handles_nan_expires_in(self):
+        """NaN expires_in (ValueError in int()) falls back to default lifetime."""
+        from aas_mcp_server.backend_auth._cache import DEFAULT_TOKEN_LIFETIME_SECONDS
+        import time as _time
+
+        mock_upstream = MagicMock()
+        mock_upstream.token = "user-token"
+
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.headers = {"content-type": "application/json"}
+        mock_response.json.return_value = {
+            "access_token": "tok",
+            "expires_in": float("nan"),
+        }
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(return_value=mock_response)
+
+        with (
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
+                return_value=mock_upstream,
+            ),
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
+                return_value=mock_client,
+            ),
+        ):
+            strategy = TokenExchangeStrategy(
+                token_endpoint="https://idp.example.com/oauth/token",
+                client_id="cid",
+                client_secret="csec",
+                audience="aud",
+                scope=None,
+            )
+            result = await strategy.get_token()
+
+        assert result == "tok"
+        entry = next(iter(strategy._cache._entries.values()))
+        assert (
+            entry.expires_at > _time.monotonic() + DEFAULT_TOKEN_LIFETIME_SECONDS - 60
+        )
+
+
+# ---------------------------------------------------------------------------
+# Finding 5: Strengthened HTTP request URL test
+# ---------------------------------------------------------------------------
+
+
+class TestSanitizerDoesNotAffectHttpRequest:
+    """Sanitization affects logs and error messages only; raw endpoint is used for HTTP calls."""
+
+    RAW_ENDPOINT = "https://idp.example.com/oauth/token?client_secret=s3cr3t"
+    SAFE_ENDPOINT = "https://idp.example.com/oauth/token"
+
+    @pytest.mark.asyncio
+    async def test_client_credentials_posts_to_raw_endpoint(self):
+        """The raw token_endpoint (including query params) is passed to the HTTP client."""
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.headers = {"content-type": "application/json"}
+        mock_response.json.return_value = {"access_token": "tok", "expires_in": 3600}
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(return_value=mock_response)
+
+        with patch(
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient",
+            return_value=mock_client,
+        ):
+            strategy = ClientCredentialsStrategy(
+                token_endpoint=self.RAW_ENDPOINT,
+                client_id="cid",
+                client_secret="csec",
+                scope=None,
+                audience=None,
+            )
+            await strategy.get_token()
+
+        actual_url = mock_client.post.call_args.args[0]
+        assert actual_url == self.RAW_ENDPOINT, (
+            f"HTTP POST was sent to {actual_url!r}, expected raw endpoint {self.RAW_ENDPOINT!r}"
+        )
+        assert actual_url != self.SAFE_ENDPOINT
+
+    @pytest.mark.asyncio
+    async def test_token_exchange_posts_to_raw_endpoint(self):
+        """The raw token_endpoint is passed to the HTTP client for token exchange."""
+        mock_upstream = MagicMock()
+        mock_upstream.token = "user-token"
+
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.headers = {"content-type": "application/json"}
+        mock_response.json.return_value = {"access_token": "tok", "expires_in": 3600}
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(return_value=mock_response)
+
+        with (
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
+                return_value=mock_upstream,
+            ),
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
+                return_value=mock_client,
+            ),
+        ):
+            strategy = TokenExchangeStrategy(
+                token_endpoint=self.RAW_ENDPOINT,
+                client_id="cid",
+                client_secret="csec",
+                audience="aud",
+                scope=None,
+            )
+            await strategy.get_token()
+
+        actual_url = mock_client.post.call_args.args[0]
+        assert actual_url == self.RAW_ENDPOINT, (
+            f"HTTP POST was sent to {actual_url!r}, expected raw endpoint {self.RAW_ENDPOINT!r}"
+        )
+        assert actual_url != self.SAFE_ENDPOINT

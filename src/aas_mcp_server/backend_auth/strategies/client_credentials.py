@@ -98,12 +98,13 @@ class ClientCredentialsStrategy:
                 f"HTTP {exc.response.status_code}. "
                 f"Check BACKEND_AUTH_CLIENT_ID, BACKEND_AUTH_CLIENT_SECRET, and that the IdP "
                 f"is configured to allow the client_credentials grant for this client."
-            ) from exc
+            ) from None
         except httpx2.RequestError as exc:
             raise RuntimeError(
-                f"Backend client_credentials token request failed: {exc}. "
+                f"Backend client_credentials token request failed "
+                f"({type(exc).__name__}). "
                 f"Check BACKEND_AUTH_TOKEN_ENDPOINT ({self._safe_endpoint}) is reachable."
-            ) from exc
+            ) from None
 
         try:
             payload = response.json()
@@ -124,7 +125,7 @@ class ClientCredentialsStrategy:
 
         if (
             not isinstance(payload.get("access_token"), str)
-            or not payload["access_token"]
+            or not payload["access_token"].strip()
         ):
             raise RuntimeError(
                 f"Backend client_credentials token request at {self._safe_endpoint} succeeded "
@@ -140,7 +141,7 @@ class ClientCredentialsStrategy:
                 if expires_in_raw is not None
                 else DEFAULT_TOKEN_LIFETIME_SECONDS
             )
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             expires_in = DEFAULT_TOKEN_LIFETIME_SECONDS
         if expires_in <= 0:
             expires_in = DEFAULT_TOKEN_LIFETIME_SECONDS

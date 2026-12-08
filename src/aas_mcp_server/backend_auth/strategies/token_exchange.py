@@ -111,12 +111,13 @@ class TokenExchangeStrategy:
                 f"HTTP {exc.response.status_code}. "
                 f"Check BACKEND_AUTH_AUDIENCE, BACKEND_AUTH_CLIENT_ID, and that "
                 f"the IdP is configured to allow token exchange for this client."
-            ) from exc
+            ) from None
         except httpx2.RequestError as exc:
             raise RuntimeError(
-                f"Backend token exchange request failed: {exc}. "
+                f"Backend token exchange request failed "
+                f"({type(exc).__name__}). "
                 f"Check BACKEND_AUTH_TOKEN_ENDPOINT ({self._safe_endpoint}) is reachable."
-            ) from exc
+            ) from None
 
         try:
             payload = response.json()
@@ -136,7 +137,7 @@ class TokenExchangeStrategy:
 
         if (
             not isinstance(payload.get("access_token"), str)
-            or not payload["access_token"]
+            or not payload["access_token"].strip()
         ):
             raise RuntimeError(
                 f"Backend token exchange at {self._safe_endpoint} succeeded (HTTP 200) but "
@@ -152,7 +153,7 @@ class TokenExchangeStrategy:
                 if expires_in_raw is not None
                 else DEFAULT_TOKEN_LIFETIME_SECONDS
             )
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             expires_in = DEFAULT_TOKEN_LIFETIME_SECONDS
         if expires_in <= 0:
             expires_in = DEFAULT_TOKEN_LIFETIME_SECONDS

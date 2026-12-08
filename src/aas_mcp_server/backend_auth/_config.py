@@ -46,12 +46,13 @@ def _discover_token_endpoint(issuer_url: str) -> str:
         raise ValueError(
             f"OIDC discovery at {_safe_discovery_url} returned HTTP {exc.response.status_code}. "
             f"Set BACKEND_AUTH_TOKEN_ENDPOINT explicitly to skip discovery."
-        ) from exc
+        ) from None
     except httpx2.RequestError as exc:
         raise ValueError(
-            f"OIDC discovery request to {_safe_discovery_url} failed: {exc}. "
+            f"OIDC discovery request to {_safe_discovery_url} failed "
+            f"({type(exc).__name__}). "
             f"Check that OAUTH_ISSUER_URL is reachable, or set BACKEND_AUTH_TOKEN_ENDPOINT explicitly."
-        ) from exc
+        ) from None
 
     try:
         metadata = response.json()
@@ -100,9 +101,10 @@ def _resolve_token_endpoint(strategy_name: str) -> str:
             _sanitize_endpoint_for_logging(token_endpoint)
         except ValueError as exc:
             raise ValueError(
-                f"BACKEND_AUTH_TOKEN_ENDPOINT={token_endpoint!r} is not a valid URL. "
-                "Expected a full URL with scheme and host, e.g. https://idp.example.com/oauth2/token."
-            ) from exc
+                "BACKEND_AUTH_TOKEN_ENDPOINT is not a valid URL. "
+                "Expected a full URL with scheme and host, e.g. https://idp.example.com/oauth2/token. "
+                f"Reason: {exc}"
+            ) from None
         return token_endpoint
     issuer_url = os.getenv(ENV_OAUTH_ISSUER_URL, "").strip() or None
     if not issuer_url:
