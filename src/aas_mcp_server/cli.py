@@ -10,16 +10,33 @@ All configuration is loaded from a config.yaml file (required).
 Config File Location:
 - Default: /app/config/config.yaml
 - Override: --config CLI flag or CONFIG_PATH environment variable
+
+``aas-mcp-server healthcheck`` calls the /health (or /ready) endpoint of a
+server running with an HTTP transport and exits 0 or 1, for Docker
+healthchecks in an image without curl.
 """
 
 import argparse
 import os
 import sys
 import logging
+import math
+import urllib.error
+import urllib.request
 
 from .config import load_config, ConfigError
 from .server import build_mcp_server
 from .logging import configure_logging, uvicorn_log_config
+from .constants import (
+    DEFAULT_HEALTHCHECK_TIMEOUT,
+    DEFAULT_MCP_HOST,
+    DEFAULT_MCP_PORT,
+    ENV_MCP_HOST,
+    ENV_MCP_PORT,
+    HEALTH_PATH,
+    READY_PATH,
+    WILDCARD_LOOPBACK_ADDRESSES,
+)
 
 
 # Environment variables
@@ -35,12 +52,114 @@ ENABLE_WRITES_TRUE_VALUE = "1"
 
 # CLI program info
 CLI_PROGRAM_NAME = "aas-mcp-server"
+HEALTHCHECK_COMMAND = "healthcheck"
 CLI_DESCRIPTION = """AAS MCP Server - OpenAPI to MCP Bridge for Asset Administration Shell APIs
 
 Requires a configuration file (config.yaml) that defines component specifications.
 Default location: /app/config/config.yaml
 Override with: --config flag or CONFIG_PATH environment variable
+
+Health check of a running server (HTTP transports only):
+  aas-mcp-server healthcheck [--ready]   (see: aas-mcp-server healthcheck --help)
 """
+HEALTHCHECK_DESCRIPTION = """Check a running AAS MCP Server over HTTP and exit 0 (healthy) or 1.
+
+Calls /health, or /ready with --ready, on MCP_HOST:MCP_PORT. Meant as a
+Docker healthcheck for the http, sse and streamable-http transports; a server
+on stdio has no endpoint to check.
+"""
+
+
+def healthcheck_url(host: str, port: int, path: str) -> str:
+    """URL of a health endpoint; a wildcard bind address becomes loopback."""
+    host = WILDCARD_LOOPBACK_ADDRESSES.get(host, host)
+    if ":" in host:
+        host = f"[{host}]"
+    return f"http://{host}:{port}{path}"
+
+
+def positive_seconds(value: str) -> float:
+    """argparse type: a finite number of seconds greater than 0.
+
+    The socket rejects a negative, NaN or infinite timeout with a traceback,
+    and 0 makes it non-blocking, so the check would report a running server
+    as unreachable.
+    """
+    try:
+        seconds = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid number: {value!r}") from None
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError(
+            f"must be a finite number greater than 0, got {value!r}"
+        )
+    return seconds
+
+
+def run_healthcheck(argv: list[str]) -> int:
+    """Run ``aas-mcp-server healthcheck``; return the exit code."""
+    parser = argparse.ArgumentParser(
+        prog=f"{CLI_PROGRAM_NAME} {HEALTHCHECK_COMMAND}",
+        description=HEALTHCHECK_DESCRIPTION,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--ready",
+        action="store_true",
+        help=f"Check {READY_PATH} (AAS backend ready) instead of {HEALTH_PATH}",
+    )
+    parser.add_argument(
+        "--host",
+        default=os.getenv(ENV_MCP_HOST, DEFAULT_MCP_HOST),
+        help=f"Server host (default: MCP_HOST or {DEFAULT_MCP_HOST}; "
+        "a wildcard address is checked on loopback)",
+    )
+    # A string default goes through type=int as well, so an invalid MCP_PORT
+    # is a usage error instead of a traceback.
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=os.getenv(ENV_MCP_PORT, str(DEFAULT_MCP_PORT)),
+        help=f"Server port (default: MCP_PORT or {DEFAULT_MCP_PORT})",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=positive_seconds,
+        default=DEFAULT_HEALTHCHECK_TIMEOUT,
+        help=f"Seconds to wait for the answer (default: {DEFAULT_HEALTHCHECK_TIMEOUT:g})",
+    )
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        # argparse exits 2 on a usage error, but Docker reserves exit code 2
+        # for health commands: report it as unhealthy. --help still exits 0.
+        return 1 if exc.code else 0
+
+    url = healthcheck_url(
+        args.host, args.port, READY_PATH if args.ready else HEALTH_PATH
+    )
+    # No proxy: the server is local, and HTTP_PROXY in the container must not
+    # reroute the probe.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(url, timeout=args.timeout) as response:
+            status = response.status
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+    except (urllib.error.URLError, OSError) as exc:
+        reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        print(
+            f"unhealthy: {url}: {reason} "
+            "(is the server running with an HTTP transport on this port?)",
+            file=sys.stderr,
+        )
+        return 1
+
+    if status == 200:
+        print(f"healthy: {url}")
+        return 0
+    print(f"unhealthy: {url}: HTTP {status}", file=sys.stderr)
+    return 1
 
 
 def main() -> None:
@@ -48,7 +167,11 @@ def main() -> None:
     Main entry point for the AAS MCP Server CLI.
 
     Loads configuration from config.yaml and starts the MCP server for the specified component.
+    ``aas-mcp-server healthcheck`` runs the health check instead.
     """
+    if sys.argv[1:2] == [HEALTHCHECK_COMMAND]:
+        sys.exit(run_healthcheck(sys.argv[2:]))
+
     parser = argparse.ArgumentParser(
         prog=CLI_PROGRAM_NAME,
         description=CLI_DESCRIPTION,
@@ -86,15 +209,15 @@ def main() -> None:
 
     parser.add_argument(
         "--host",
-        default=os.getenv("MCP_HOST", "127.0.0.1"),
-        help="Host to bind HTTP/SSE server to (default: 127.0.0.1)",
+        default=os.getenv(ENV_MCP_HOST, DEFAULT_MCP_HOST),
+        help=f"Host to bind HTTP/SSE server to (default: {DEFAULT_MCP_HOST})",
     )
 
     parser.add_argument(
         "--port",
         type=int,
-        default=int(os.getenv("MCP_PORT", "8000")),
-        help="Port to bind HTTP/SSE server to (default: 8000)",
+        default=os.getenv(ENV_MCP_PORT, str(DEFAULT_MCP_PORT)),
+        help=f"Port to bind HTTP/SSE server to (default: {DEFAULT_MCP_PORT})",
     )
 
     parser.add_argument(
