@@ -129,6 +129,11 @@ ENV_BACKEND_AUTH_TOKEN_ENDPOINT = "BACKEND_AUTH_TOKEN_ENDPOINT"
 ENV_BACKEND_AUTH_CLIENT_ID = "BACKEND_AUTH_CLIENT_ID"
 ENV_BACKEND_AUTH_CLIENT_SECRET = "BACKEND_AUTH_CLIENT_SECRET"
 
+# Timeout for backend token acquisition HTTP requests (token endpoint calls).
+# Applied to both ClientCredentialsStrategy and TokenExchangeStrategy.
+# OIDC discovery uses the same value independently (see _config.py).
+BACKEND_AUTH_HTTP_TIMEOUT = 5.0
+
 # Strategy names
 BACKEND_STRATEGY_FORWARD = "forward"
 BACKEND_STRATEGY_TOKEN_EXCHANGE = "token_exchange"
