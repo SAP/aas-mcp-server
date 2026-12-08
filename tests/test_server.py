@@ -734,11 +734,67 @@ class TestTokenExchangeShutdownLifecycle:
         mock_http_client.aclose.assert_awaited_once_with()
 
 
-@patch(
-    "fastmcp.server.auth.oidc_proxy.httpx2.get",
-    return_value=_make_mock_oidc_response(),
-)
-class TestBuildAuthProvider:
+class TestClientCredentialsShutdownLifecycle:
+    """Tests that build_mcp_server wires ClientCredentialsStrategy.aclose() into the server lifespan."""
+
+    @patch("aas_mcp_server.server.configure_logging")
+    @patch("aas_mcp_server.server.build_auth_provider", return_value=None)
+    @patch.dict(
+        os.environ,
+        {
+            "BACKEND_AUTH_STRATEGY": "client_credentials",
+            "BACKEND_AUTH_TOKEN_ENDPOINT": "https://idp.example.com/oauth/token",
+            "BACKEND_AUTH_CLIENT_ID": "svc-client-id",
+            "BACKEND_AUTH_CLIENT_SECRET": "svc-secret",
+        },
+        clear=True,
+    )
+    @pytest.mark.asyncio
+    async def test_lifespan_calls_aclose_on_client_credentials_strategy(self, *args):
+        """When ClientCredentialsStrategy is used, the server lifespan must call aclose()
+        on shutdown to release the shared httpx2 connection pool.
+
+        Uses _lifespan_manager() which invokes self._lifespan(self) — the same
+        path the MCP transport takes when the server starts and stops.
+        """
+        import httpx2
+
+        mock_http_client = AsyncMock(spec=httpx2.AsyncClient)
+
+        valid_spec = {
+            "openapi": "3.0.0",
+            "info": {"title": "Test", "version": "0.0.1"},
+            "paths": {},
+        }
+
+        with (
+            patch(
+                "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient",
+                return_value=mock_http_client,
+            ),
+            patch(
+                "aas_mcp_server.server.process_component_spec", return_value=valid_spec
+            ),
+            patch(
+                "aas_mcp_server.server.flatten_spec_schemas", return_value=valid_spec
+            ),
+            patch("aas_mcp_server.server.curate_openapi_spec", return_value=valid_spec),
+            patch(
+                "aas_mcp_server.server.prune_unused_schemas", return_value=valid_spec
+            ),
+        ):
+            mcp = build_mcp_server(
+                make_mock_component(), "http://localhost:8080", False
+            )
+
+            async with mcp._lifespan_manager():
+                pass  # server running — aclose must NOT be called yet
+
+        # After the lifespan context exits (shutdown), aclose must have been called
+        mock_http_client.aclose.assert_awaited_once_with()
+
+
+
     """Tests for build_auth_provider — the OIDCProxy wrapper.
 
     All tests in this class use a mocked OIDC discovery endpoint to avoid

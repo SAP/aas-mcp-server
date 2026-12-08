@@ -11,8 +11,9 @@ from aas_mcp_server.constants import (
     OAUTH_GRANT_CLIENT_CREDENTIALS,
 )
 
-from .._cache import DEFAULT_TOKEN_LIFETIME_SECONDS, _KeyedTokenCache
+from .._cache import _KeyedTokenCache
 from .._endpoint import _sanitize_endpoint_for_logging
+from .._token_response import _parse_token_response
 
 logger = logging.getLogger(__name__)
 
@@ -116,37 +117,7 @@ class ClientCredentialsStrategy:
                 f"Expected an OAuth 2.0 token response with 'access_token'."
             ) from exc
 
-        if not isinstance(payload, dict):
-            raise RuntimeError(
-                f"Backend client_credentials token request at {self._safe_endpoint} returned "
-                f"a non-object JSON response (got {type(payload).__name__}). "
-                f"Expected an OAuth 2.0 token response object with 'access_token'."
-            )
-
-        if (
-            not isinstance(payload.get("access_token"), str)
-            or not payload["access_token"].strip()
-        ):
-            raise RuntimeError(
-                f"Backend client_credentials token request at {self._safe_endpoint} succeeded "
-                f"(HTTP 200) but the response is missing a valid 'access_token' string field. "
-                f"Check that the IdP is returning a valid OAuth 2.0 token response."
-            )
-
-        access_token: str = payload["access_token"]
-        expires_in_raw = payload.get("expires_in")
-        try:
-            expires_in = (
-                int(expires_in_raw)
-                if expires_in_raw is not None
-                else DEFAULT_TOKEN_LIFETIME_SECONDS
-            )
-        except (TypeError, ValueError, OverflowError):
-            expires_in = DEFAULT_TOKEN_LIFETIME_SECONDS
-        if expires_in <= 0:
-            expires_in = DEFAULT_TOKEN_LIFETIME_SECONDS
-
-        return access_token, expires_in
+        return _parse_token_response(payload, self._safe_endpoint, "client_credentials")
 
     async def aclose(self) -> None:
         """Close the shared httpx2.AsyncClient and release the connection pool."""

@@ -11,10 +11,13 @@ import pytest
 
 from aas_mcp_server.backend_auth import (
     ClientCredentialsStrategy,
+    DEFAULT_TOKEN_LIFETIME_SECONDS,
     ForwardStrategy,
+    MAX_TOKEN_LIFETIME_SECONDS,
     NoneStrategy,
     TokenExchangeStrategy,
     _discover_token_endpoint,
+    _parse_expires_in,
     _sanitize_endpoint_for_logging,
     build_backend_token_provider,
 )
@@ -2927,19 +2930,6 @@ class TestTokenResponseValidation:
             with pytest.raises(RuntimeError, match="access_token"):
                 await strategy.get_token()
 
-    def test_sanitizer_does_not_affect_actual_http_request_url(self):
-        """The raw token_endpoint is used for HTTP requests; sanitization is only for logs/errors."""
-        raw = "https://idp.example.com/oauth/token?client_secret=s3cr3t"
-        strategy = ClientCredentialsStrategy(
-            token_endpoint=raw,
-            client_id="cid",
-            client_secret="csec",
-            scope=None,
-            audience=None,
-        )
-        assert strategy.token_endpoint == raw
-        assert strategy._safe_endpoint == "https://idp.example.com/oauth/token"
-
 
 # ---------------------------------------------------------------------------
 # Finding 1: Raw URL in _resolve_token_endpoint error
@@ -3530,3 +3520,265 @@ class TestSanitizerDoesNotAffectHttpRequest:
             f"HTTP POST was sent to {actual_url!r}, expected raw endpoint {self.RAW_ENDPOINT!r}"
         )
         assert actual_url != self.SAFE_ENDPOINT
+
+
+# ---------------------------------------------------------------------------
+# F-5.2: Extended expires_in regression coverage
+# ---------------------------------------------------------------------------
+
+
+class TestParseExpiresIn:
+    """Unit tests for _parse_expires_in() — the shared expires_in normaliser.
+
+    Tests are grouped by the normalisation rule each case exercises (see the
+    _parse_expires_in docstring for the full rule list).
+    """
+
+    # Rule 1: absent → default lifetime
+    def test_none_returns_default(self):
+        assert _parse_expires_in(None) == DEFAULT_TOKEN_LIFETIME_SECONDS
+
+    # Rule 2: boolean → default lifetime (bool is int subclass; True→1 is not a valid lifetime)
+    @pytest.mark.parametrize("val", [True, False])
+    def test_boolean_returns_default(self, val):
+        assert _parse_expires_in(val) == DEFAULT_TOKEN_LIFETIME_SECONDS
+
+    # Rule 3: type or value errors → default lifetime
+    @pytest.mark.parametrize(
+        "val",
+        [
+            "not-a-number",
+            [],
+            {},
+            object(),
+        ],
+    )
+    def test_non_numeric_type_returns_default(self, val):
+        assert _parse_expires_in(val) == DEFAULT_TOKEN_LIFETIME_SECONDS
+
+    # Rule 3: string that can be parsed as int is accepted
+    def test_numeric_string_is_accepted(self):
+        assert _parse_expires_in("3600") == 3600
+
+    # Rule 4: non-finite floats → default lifetime
+    @pytest.mark.parametrize(
+        "val",
+        [
+            float("inf"),
+            float("-inf"),
+            float("nan"),
+        ],
+    )
+    def test_non_finite_float_returns_default(self, val):
+        assert _parse_expires_in(val) == DEFAULT_TOKEN_LIFETIME_SECONDS
+
+    # Rule 5: zero or negative → default lifetime
+    @pytest.mark.parametrize("val", [0, -1, -3600])
+    def test_zero_or_negative_returns_default(self, val):
+        assert _parse_expires_in(val) == DEFAULT_TOKEN_LIFETIME_SECONDS
+
+    # Rule 6: exceeds MAX_TOKEN_LIFETIME_SECONDS → default lifetime
+    @pytest.mark.parametrize(
+        "val",
+        [
+            MAX_TOKEN_LIFETIME_SECONDS + 1,
+            MAX_TOKEN_LIFETIME_SECONDS + 3600,
+            int(1e15),
+            int(1e18),
+        ],
+    )
+    def test_exceeds_max_returns_default(self, val):
+        assert _parse_expires_in(val) == DEFAULT_TOKEN_LIFETIME_SECONDS
+
+    # Rule 6: large finite float that int() converts to a huge integer → default lifetime
+    def test_large_finite_float_returns_default(self):
+        # 1e308 is finite but int(1e308) ≫ MAX_TOKEN_LIFETIME_SECONDS
+        assert _parse_expires_in(1e308) == DEFAULT_TOKEN_LIFETIME_SECONDS
+
+    # Rule 7: valid positive integer within cap → returned as-is
+    @pytest.mark.parametrize(
+        "val",
+        [
+            1,
+            300,
+            3600,
+            MAX_TOKEN_LIFETIME_SECONDS,
+        ],
+    )
+    def test_valid_lifetime_returned_as_is(self, val):
+        assert _parse_expires_in(val) == val
+
+    # Boundary: exactly at the cap is accepted
+    def test_exactly_at_max_is_accepted(self):
+        assert _parse_expires_in(MAX_TOKEN_LIFETIME_SECONDS) == MAX_TOKEN_LIFETIME_SECONDS
+
+    # Boundary: one above the cap is rejected
+    def test_one_above_max_returns_default(self):
+        assert _parse_expires_in(MAX_TOKEN_LIFETIME_SECONDS + 1) == DEFAULT_TOKEN_LIFETIME_SECONDS
+
+
+class TestExpiresInBoolStrategyIntegration:
+    """Integration tests: boolean expires_in rejected at strategy level (both strategies)."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bool_val", [True, False])
+    async def test_token_exchange_rejects_bool_expires_in(self, bool_val):
+        """TokenExchangeStrategy falls back to default lifetime when expires_in is a bool."""
+        import time as _time
+
+        mock_upstream = MagicMock()
+        mock_upstream.token = "user-token"
+
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.headers = {"content-type": "application/json"}
+        mock_response.json.return_value = {
+            "access_token": "tok",
+            "expires_in": bool_val,
+        }
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(return_value=mock_response)
+
+        with (
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
+                return_value=mock_upstream,
+            ),
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
+                return_value=mock_client,
+            ),
+        ):
+            strategy = TokenExchangeStrategy(
+                token_endpoint="https://idp.example.com/oauth/token",
+                client_id="cid",
+                client_secret="csec",
+                audience="aud",
+                scope=None,
+            )
+            result = await strategy.get_token()
+
+        assert result == "tok"
+        entry = next(iter(strategy._cache._entries.values()))
+        assert entry.expires_at > _time.monotonic() + DEFAULT_TOKEN_LIFETIME_SECONDS - 60
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bool_val", [True, False])
+    async def test_client_credentials_rejects_bool_expires_in(self, bool_val):
+        """ClientCredentialsStrategy falls back to default lifetime when expires_in is a bool."""
+        import time as _time
+
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.headers = {"content-type": "application/json"}
+        mock_response.json.return_value = {
+            "access_token": "tok",
+            "expires_in": bool_val,
+        }
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(return_value=mock_response)
+
+        with patch(
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient",
+            return_value=mock_client,
+        ):
+            strategy = ClientCredentialsStrategy(
+                token_endpoint="https://idp.example.com/oauth/token",
+                client_id="cid",
+                client_secret="csec",
+                scope=None,
+                audience=None,
+            )
+            result = await strategy.get_token()
+
+        assert result == "tok"
+        entry = next(iter(strategy._cache._entries.values()))
+        assert entry.expires_at > _time.monotonic() + DEFAULT_TOKEN_LIFETIME_SECONDS - 60
+
+
+class TestExpiresInLargeValueStrategyIntegration:
+    """Integration tests: large finite expires_in capped at both strategy levels."""
+
+    _LARGE_VALUES = [
+        MAX_TOKEN_LIFETIME_SECONDS + 1,
+        int(1e15),
+    ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("large_val", _LARGE_VALUES)
+    async def test_token_exchange_caps_large_expires_in(self, large_val):
+        """TokenExchangeStrategy caps oversized expires_in to default lifetime."""
+        import time as _time
+
+        mock_upstream = MagicMock()
+        mock_upstream.token = "user-token"
+
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.headers = {"content-type": "application/json"}
+        mock_response.json.return_value = {
+            "access_token": "tok",
+            "expires_in": large_val,
+        }
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(return_value=mock_response)
+
+        with (
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.get_access_token",
+                return_value=mock_upstream,
+            ),
+            patch(
+                "aas_mcp_server.backend_auth.strategies.token_exchange.httpx2.AsyncClient",
+                return_value=mock_client,
+            ),
+        ):
+            strategy = TokenExchangeStrategy(
+                token_endpoint="https://idp.example.com/oauth/token",
+                client_id="cid",
+                client_secret="csec",
+                audience="aud",
+                scope=None,
+            )
+            result = await strategy.get_token()
+
+        assert result == "tok"
+        entry = next(iter(strategy._cache._entries.values()))
+        # Must use DEFAULT_TOKEN_LIFETIME_SECONDS (not the oversized value).
+        assert entry.expires_at > _time.monotonic() + DEFAULT_TOKEN_LIFETIME_SECONDS - 60
+        # Must NOT be near-permanently cached (expires_at ≫ DEFAULT + MAX).
+        assert entry.expires_at < _time.monotonic() + MAX_TOKEN_LIFETIME_SECONDS + 60
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("large_val", _LARGE_VALUES)
+    async def test_client_credentials_caps_large_expires_in(self, large_val):
+        """ClientCredentialsStrategy caps oversized expires_in to default lifetime."""
+        import time as _time
+
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.headers = {"content-type": "application/json"}
+        mock_response.json.return_value = {
+            "access_token": "tok",
+            "expires_in": large_val,
+        }
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(return_value=mock_response)
+
+        with patch(
+            "aas_mcp_server.backend_auth.strategies.client_credentials.httpx2.AsyncClient",
+            return_value=mock_client,
+        ):
+            strategy = ClientCredentialsStrategy(
+                token_endpoint="https://idp.example.com/oauth/token",
+                client_id="cid",
+                client_secret="csec",
+                scope=None,
+                audience=None,
+            )
+            result = await strategy.get_token()
+
+        assert result == "tok"
+        entry = next(iter(strategy._cache._entries.values()))
+        assert entry.expires_at > _time.monotonic() + DEFAULT_TOKEN_LIFETIME_SECONDS - 60
+        assert entry.expires_at < _time.monotonic() + MAX_TOKEN_LIFETIME_SECONDS + 60
