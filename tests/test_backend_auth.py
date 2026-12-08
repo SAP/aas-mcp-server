@@ -3577,6 +3577,16 @@ class TestParseExpiresIn:
     def test_zero_or_negative_returns_default(self, val):
         assert _parse_expires_in(val) == DEFAULT_TOKEN_LIFETIME_SECONDS
 
+    # Rule 5 (design intent): zero/negative treated as missing, NOT as "already expired".
+    # This is intentional: RFC 6749 §5.1 assigns no meaning to these values, and some
+    # IdPs use 0 as a "no expiry info" sentinel.  Explicit expired tokens should be
+    # rejected at the HTTP layer (non-200 status) before reaching this parser.
+    def test_zero_expires_in_treated_same_as_none(self):
+        assert _parse_expires_in(0) == _parse_expires_in(None)
+
+    def test_negative_expires_in_treated_same_as_none(self):
+        assert _parse_expires_in(-1) == _parse_expires_in(None)
+
     # Rule 6: exceeds MAX_TOKEN_LIFETIME_SECONDS → default lifetime
     @pytest.mark.parametrize(
         "val",

@@ -55,7 +55,7 @@ from ._config import (
 )
 from ._endpoint import _sanitize_endpoint_for_logging
 from ._factory import _resolve_strategy, build_backend_token_provider
-from ._token_response import MAX_TOKEN_LIFETIME_SECONDS, _parse_expires_in, _parse_token_response
+from ._token_response import MAX_TOKEN_LIFETIME_SECONDS, _parse_expires_in
 from .strategies import (
     BackendTokenProvider,
     ClientCredentialsStrategy,
@@ -88,7 +88,8 @@ __all__ = [
     "_resolve_token_endpoint",
     "_sanitize_endpoint_for_logging",
     "_parse_expires_in",
-    "_parse_token_response",
+    # "_parse_token_response" intentionally not re-exported: it is an internal
+    # implementation detail used only by the strategy modules via direct imports.
     # Cache constants (used by tests)
     "DEFAULT_TOKEN_CACHE_MAX_ENTRIES",
     "DEFAULT_TOKEN_LIFETIME_SECONDS",

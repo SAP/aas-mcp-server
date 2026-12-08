@@ -57,7 +57,11 @@ def _parse_token_response(
        ``TypeError`` or ``ValueError`` → use default.
     4. Non-finite float (``inf``, ``-inf``, ``nan``): ``OverflowError`` or
        ``ValueError`` from ``int()`` → use default.
-    5. Zero or negative: use default.
+    5. Zero or negative: use default.  **Intentional compatibility choice:**
+       RFC 6749 §5.1 does not assign meaning to zero/negative values, so
+       they are treated the same as a missing ``expires_in`` rather than
+       signalling an already-expired token.  This avoids a hard failure
+       against IdPs that use ``0`` as a "no expiry info" sentinel.
     6. Exceeds ``MAX_TOKEN_LIFETIME_SECONDS`` (86 400 s / 24 h): cap to
        default.  An unbounded value would cause a cached token to never
        refresh, masking IdP-side revocation or rotation.
@@ -108,6 +112,9 @@ def _parse_expires_in(raw: object) -> int:
         return DEFAULT_TOKEN_LIFETIME_SECONDS
 
     if expires_in <= 0:
+        # Treat as missing rather than "already expired": RFC 6749 §5.1 assigns
+        # no meaning to zero/negative values, and some IdPs use 0 as a sentinel
+        # for "no expiry information".  Raising here would break those integrations.
         return DEFAULT_TOKEN_LIFETIME_SECONDS
 
     if expires_in > MAX_TOKEN_LIFETIME_SECONDS:

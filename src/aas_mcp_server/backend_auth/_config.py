@@ -218,9 +218,11 @@ class TokenExchangeConfig:
     def from_env(cls) -> "TokenExchangeConfig":
         """Resolve TokenExchangeStrategy configuration from environment variables.
 
-        ``BACKEND_AUTH_AUDIENCE`` is **required** for token exchange: the RFC 8693
-        ``audience`` parameter identifies the target backend the exchanged token is
-        intended for.  Without it the IdP cannot scope the exchanged token correctly.
+        ``BACKEND_AUTH_AUDIENCE`` is **required** by this application's token exchange
+        configuration: the ``audience`` parameter identifies the target backend the
+        exchanged token is intended for, and without it the IdP cannot scope the token
+        correctly.  Note: RFC 8693 §2.1 defines ``audience`` as optional at the protocol
+        level; this application enforces it as mandatory.
 
         ``BACKEND_AUTH_TOKEN_ENDPOINT`` is optional; when absent the token endpoint
         is discovered from ``OAUTH_ISSUER_URL`` via OIDC Discovery (RFC 8414).
@@ -276,8 +278,8 @@ class ClientCredentialsConfig:
         ``BACKEND_AUTH_AUDIENCE`` is **optional** for client credentials: some IdPs
         (e.g. Auth0, SAP IAS) require it to restrict the issued token to a specific
         resource server, but RFC 6749 §4.4-compliant IdPs do not need it.  Contrast
-        with ``TokenExchangeConfig`` where ``audience`` is mandatory because RFC 8693
-        requires the caller to specify the target service.
+        with ``TokenExchangeConfig`` where ``audience`` is mandatory by application
+        policy (RFC 8693 §2.1 defines it as optional at the protocol level).
 
         ``BACKEND_AUTH_TOKEN_ENDPOINT`` is optional; when absent the token endpoint
         is discovered from ``OAUTH_ISSUER_URL`` via OIDC Discovery (RFC 8414).

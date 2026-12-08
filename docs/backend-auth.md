@@ -183,6 +183,36 @@ This strategy must be set explicitly — it is never auto-selected.
 
 ---
 
+## Token caching and lifetime
+
+Both `token_exchange` and `client_credentials` cache the backend token in memory and reuse it across requests.  The cache avoids hitting the IdP on every backend call.
+
+### How the lifetime is determined
+
+The IdP returns `expires_in` (seconds) in the token response.  The server processes this value as follows:
+
+| Condition | Result |
+|---|---|
+| `expires_in` absent (field not in response) | Use default lifetime: **300 s** |
+| `expires_in` is `true` or `false` (JSON boolean) | Use default lifetime: **300 s** |
+| `expires_in` is zero or negative | Use default lifetime: **300 s** (treated as missing metadata, not as an already-expired token; RFC 6749 §5.1 assigns no meaning to these values) |
+| `expires_in` exceeds **86 400 s** (24 h) | Use default lifetime: **300 s** (falls back rather than clamping — a value this large is likely a misconfigured IdP and should not produce a near-permanent cache entry) |
+| `expires_in` is a valid positive integer ≤ 86 400 | Use the IdP-provided value |
+
+### Expiration buffer
+
+The server refreshes the token **30 seconds before** the stored expiry time (`EXPIRY_BUFFER_SECONDS = 30`).  This avoids handing an about-to-expire token to the AAS backend.
+
+### Summary of constants
+
+| Constant | Value | Description |
+|---|---|---|
+| Default lifetime | **300 s** (5 min) | Used when `expires_in` is absent, invalid, zero, negative, or above the maximum |
+| Maximum accepted lifetime | **86 400 s** (24 h) | Values above this fall back to the default |
+| Expiration buffer | **30 s** | Token is refreshed this many seconds before its stored expiry |
+
+---
+
 ## All environment variables
 
 | Variable | Description |
@@ -190,7 +220,7 @@ This strategy must be set explicitly — it is never auto-selected.
 | `BACKEND_AUTH_STRATEGY` | **Required when any backend auth parameter is configured.** Explicit strategy selection: `forward`, `token_exchange`, `client_credentials`, `none`. When any of `BACKEND_AUTH_CLIENT_ID`, `BACKEND_AUTH_CLIENT_SECRET`, `BACKEND_AUTH_AUDIENCE`, `BACKEND_AUTH_TOKEN_ENDPOINT`, or `BACKEND_AUTH_SCOPE` are set without this variable, the server refuses to start with an actionable error. |
 | `BACKEND_AUTH_CLIENT_ID` | Client ID for token exchange or client credentials. Takes precedence over `OAUTH_CLIENT_ID`. |
 | `BACKEND_AUTH_CLIENT_SECRET` | Client secret for token exchange or client credentials. Takes precedence over `OAUTH_CLIENT_SECRET`. |
-| `BACKEND_AUTH_AUDIENCE` | Required for `token_exchange` (the AAS backend's OAuth client ID). Optional for `client_credentials` (some IdPs such as Auth0 and SAP IAS require it; others do not). |
+| `BACKEND_AUTH_AUDIENCE` | Required by application policy for `token_exchange` (the AAS backend's OAuth client ID; RFC 8693 §2.1 defines `audience` as optional at the protocol level but this application enforces it). Optional for `client_credentials` (some IdPs such as Auth0 and SAP IAS require it; others do not). |
 | `BACKEND_AUTH_TOKEN_ENDPOINT` | Token endpoint URL. When not set, discovered from `OAUTH_ISSUER_URL` via OIDC metadata. |
 | `BACKEND_AUTH_SCOPE` | Space-separated scopes to include in the token request. Optional for both `token_exchange` and `client_credentials`. |
 

@@ -794,7 +794,11 @@ class TestClientCredentialsShutdownLifecycle:
         mock_http_client.aclose.assert_awaited_once_with()
 
 
-
+@patch(
+    "fastmcp.server.auth.oidc_proxy.httpx2.get",
+    return_value=_make_mock_oidc_response(),
+)
+class TestBuildAuthProvider:
     """Tests for build_auth_provider — the OIDCProxy wrapper.
 
     All tests in this class use a mocked OIDC discovery endpoint to avoid
