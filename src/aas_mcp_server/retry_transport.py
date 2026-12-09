@@ -39,6 +39,13 @@ class RetryTransport(httpx2.AsyncBaseTransport):
     (the response is returned to the caller) rather than the delay being
     silently truncated.
 
+    Connection pool semantics: before entering backoff sleep, the intermediate
+    503/502/504 response body is drained (``aread()``) and the stream closed so
+    the underlying connection is returned to the pool immediately.  This prevents
+    PoolTimeout when other coroutines need the same connection during backoff.
+    The final response (returned to the caller) is never drained here — the
+    caller is responsible for reading or closing it.
+
     Configuration (via build_async_client / AAS_HTTP_MAX_RETRIES env var):
         max_retries: Maximum number of retry attempts after the first failure.
                      Set to 0 to disable retries entirely. Default: 2.
@@ -98,7 +105,8 @@ class RetryTransport(httpx2.AsyncBaseTransport):
 
             delay = self._retry_after_delay(response, attempt, deadline)
             if delay < 0:
-                # Budget exhausted — return the last response rather than dropping it.
+                # Budget exhausted or Retry-After too large — return the last
+                # response to the caller without draining it.
                 return response
             logger.debug(
                 "Retrying %s after HTTP %d (attempt %d/%d)",
@@ -107,18 +115,33 @@ class RetryTransport(httpx2.AsyncBaseTransport):
                 attempt + 1,
                 self._max_retries,
             )
-            # Sleep first so the response stays open if the deadline expires during the wait.
+            # Drain and release the connection BEFORE sleeping so other
+            # coroutines can use it during the backoff window.  After aread()
+            # the status, headers, and content are still accessible via the
+            # buffered response, but we discard it on retry anyway.
+            try:
+                await response.aread()
+            except BaseException:
+                # Drain failed (e.g. cancelled): close to avoid connection leak.
+                await response.aclose()
+                raise
+            # Recheck deadline: draining the body may itself have taken time.
+            if time.monotonic() >= deadline:
+                # Deadline expired during drain — the response is already closed;
+                # make a final attempt so the caller gets a fresh response rather
+                # than a closed one.
+                return await self._transport.handle_async_request(request)
             try:
                 await asyncio.sleep(delay)
             except BaseException:
-                # Cancellation or other interruption: release the response before propagating.
-                await response.aclose()
+                # Cancellation or other interruption during backoff sleep.
+                # The response was already drained and closed above; nothing to release.
                 raise
             # Re-check after sleep: deadline may have expired during the wait.
             if time.monotonic() >= deadline:
-                return response
-            # Close the discarded response to release its connection back to the pool.
-            await response.aclose()
+                # Return a fresh response from a final attempt rather than
+                # re-using the drained (closed) response.
+                return await self._transport.handle_async_request(request)
 
         return response  # pragma: no cover
 

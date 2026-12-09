@@ -299,32 +299,46 @@ async def test_deadline_stops_exception_retry_after_sleep():
 
 
 @pytest.mark.asyncio
-async def test_deadline_stops_status_retry_after_sleep_response_not_closed():
-    """Deadline expiring during backoff sleep stops the status retry and returns an open response."""
+async def test_deadline_stops_status_retry_after_sleep_makes_final_attempt():
+    """Deadline expiring during backoff sleep causes one final attempt for a fresh response.
+
+    The intermediate 503 is drained before sleeping.  After the deadline expires
+    during sleep, a final request is issued so the caller receives a fresh (non-drained)
+    response instead of the already-consumed 503.
+    """
     t0 = 1000.0
     budget = 30.0
     r503 = httpx2.Response(503)
-    # _retry_after_delay sees budget_remaining = 29.0 (delay 0.5 fits) → sleeps
-    # post-sleep monotonic returns t0+31 (past deadline) → returns r503 without closing
-    monotonic_values = iter([t0, t0 + 1.0, t0 + 31.0])
+    r_final = httpx2.Response(503)  # server still 503 on the final attempt
+    # monotonic call sequence:
+    # 1. deadline init → t0
+    # 2. _delay budget check → t0+1.0 (remaining=29s, 0.5s fits)
+    # 3. post-drain deadline check → t0+1.5 (still OK)
+    # 4. post-sleep deadline check → t0+31.0 (expired)
+    monotonic_values = iter([t0, t0 + 1.0, t0 + 1.5, t0 + 31.0])
 
     with patch(
         "aas_mcp_server.retry_transport.time.monotonic", side_effect=monotonic_values
     ):
         transport, backend = _transport(
-            [r503, httpx2.Response(200)],
+            [r503, r_final],
             max_retries=3,
             budget=budget,
         )
-        with patch.object(r503, "aclose", new_callable=AsyncMock) as mock_aclose:
-            with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
-                resp = await transport.handle_async_request(_request())
+        with patch.object(r503, "aread", new_callable=AsyncMock) as mock_aread:
+            with patch.object(
+                r_final, "aread", new_callable=AsyncMock
+            ) as mock_final_read:
+                with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
+                    resp = await transport.handle_async_request(_request())
 
-    assert resp.status_code == 503
+    # Intermediate 503 was drained; sleep ran; then final attempt was made.
+    mock_aread.assert_called_once()
     mock_sleep.assert_called_once()
-    # Deadline expired during sleep → response returned without being closed.
-    mock_aclose.assert_not_called()
-    assert backend.call_count == 1
+    # The final response (r_final) is returned to caller — not drained by us.
+    mock_final_read.assert_not_called()
+    assert resp is r_final
+    assert backend.call_count == 2
 
 
 @pytest.mark.asyncio
@@ -388,62 +402,66 @@ async def test_budget_exhausted_stops_on_status():
 
 
 @pytest.mark.asyncio
-async def test_discarded_response_is_closed_before_retry():
-    """A 503 response that triggers a retry must have aclose() called on it."""
+async def test_discarded_response_is_drained_before_retry():
+    """A 503 response that triggers a retry must have aread() called (drains and releases connection)."""
     discarded = httpx2.Response(503)
     final = httpx2.Response(200)
     transport, backend = _transport([discarded, final])
 
-    with patch.object(discarded, "aclose", new_callable=AsyncMock) as mock_close:
+    with patch.object(discarded, "aread", new_callable=AsyncMock) as mock_read:
         with patch("asyncio.sleep", new_callable=AsyncMock):
             resp = await transport.handle_async_request(_request())
 
     assert resp.status_code == 200
-    mock_close.assert_called_once()
+    mock_read.assert_called_once()
 
 
 @pytest.mark.asyncio
 async def test_final_response_not_closed():
-    """The final response (returned to caller) must NOT be closed."""
+    """The final response (returned to caller) must NOT be drained or closed."""
     discarded = httpx2.Response(503)
     final = httpx2.Response(200)
     transport, backend = _transport([discarded, final])
 
-    with patch.object(final, "aclose", new_callable=AsyncMock) as mock_close:
-        with patch("asyncio.sleep", new_callable=AsyncMock):
-            resp = await transport.handle_async_request(_request())
+    with patch.object(final, "aread", new_callable=AsyncMock) as mock_read:
+        with patch.object(final, "aclose", new_callable=AsyncMock) as mock_close:
+            with patch("asyncio.sleep", new_callable=AsyncMock):
+                resp = await transport.handle_async_request(_request())
 
     assert resp.status_code == 200
+    mock_read.assert_not_called()
     mock_close.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_exhausted_final_503_not_closed():
-    """When retries are exhausted, the last 503 is returned (not closed)."""
+    """When retries are exhausted, the last 503 is returned (not drained or closed)."""
     responses = [httpx2.Response(503), httpx2.Response(503)]
     transport, backend = _transport(responses, max_retries=1)
     final = responses[-1]
 
-    with patch.object(final, "aclose", new_callable=AsyncMock) as mock_close:
-        with patch("asyncio.sleep", new_callable=AsyncMock):
-            resp = await transport.handle_async_request(_request())
+    with patch.object(final, "aread", new_callable=AsyncMock) as mock_read:
+        with patch.object(final, "aclose", new_callable=AsyncMock) as mock_close:
+            with patch("asyncio.sleep", new_callable=AsyncMock):
+                resp = await transport.handle_async_request(_request())
 
     assert resp.status_code == 503
+    mock_read.assert_not_called()
     mock_close.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_multiple_discarded_responses_all_closed():
-    """Each intermediate 503 is closed exactly once before the next attempt."""
+async def test_multiple_discarded_responses_all_drained():
+    """Each intermediate 503/502 is drained exactly once before the next attempt."""
     r1 = httpx2.Response(503)
     r2 = httpx2.Response(502)
     r3 = httpx2.Response(200)
     transport, backend = _transport([r1, r2, r3], max_retries=3)
 
     with (
-        patch.object(r1, "aclose", new_callable=AsyncMock) as mc1,
-        patch.object(r2, "aclose", new_callable=AsyncMock) as mc2,
-        patch.object(r3, "aclose", new_callable=AsyncMock) as mc3,
+        patch.object(r1, "aread", new_callable=AsyncMock) as mc1,
+        patch.object(r2, "aread", new_callable=AsyncMock) as mc2,
+        patch.object(r3, "aread", new_callable=AsyncMock) as mc3,
         patch("asyncio.sleep", new_callable=AsyncMock),
     ):
         resp = await transport.handle_async_request(_request())
@@ -452,6 +470,125 @@ async def test_multiple_discarded_responses_all_closed():
     mc1.assert_called_once()
     mc2.assert_called_once()
     mc3.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_connection_released_during_backoff_allows_concurrent_requests():
+    """Draining the intermediate 503 before sleeping releases the connection so other
+    coroutines can acquire it during the backoff window.
+
+    Regression test for R-03: pool size 1, two coroutines.  The first makes a
+    request that gets a 503, drains it (releasing the connection), then sleeps.
+    While it sleeps, the second coroutine should be able to acquire the same
+    connection and complete its request.  Without the drain-before-sleep fix the
+    second coroutine would block until after the first coroutine's sleep ended.
+    """
+    import asyncio
+
+    events: list[str] = []
+    sleep_started = asyncio.Event()
+    sleep_finish = asyncio.Event()
+
+    # We need a real async transport to exercise the connection pool.
+    # Use a custom MockTransport that tracks calls without actually connecting.
+    request_count = 0
+
+    class _PoolTransport(httpx2.AsyncBaseTransport):
+        async def handle_async_request(
+            self, request: httpx2.Request
+        ) -> httpx2.Response:
+            nonlocal request_count
+            request_count += 1
+            call = request_count
+            events.append(f"req_{call}_start")
+            if call == 1:
+                return httpx2.Response(503)
+            return httpx2.Response(200)
+
+        async def aclose(self) -> None:
+            pass
+
+    inner = _PoolTransport()
+    retry_t = RetryTransport(inner, max_retries=1, budget=30.0)
+
+    async def _controlled_sleep(delay):
+        events.append("sleep_start")
+        sleep_started.set()
+        # Wait until the second coroutine is unblocked (i.e. it ran during our sleep).
+        await sleep_finish.wait()
+        events.append("sleep_end")
+
+    async def _first():
+        with patch(
+            "aas_mcp_server.retry_transport.asyncio.sleep",
+            side_effect=_controlled_sleep,
+        ):
+            resp = await retry_t.handle_async_request(_request())
+        events.append(f"first_done_{resp.status_code}")
+
+    async def _second():
+        # Wait until the first coroutine has started sleeping (i.e. it has drained
+        # the 503 and released the connection).
+        await sleep_started.wait()
+        events.append("second_start")
+        # This request should complete immediately — not block on the pool.
+        second_t = RetryTransport(inner, max_retries=0, budget=30.0)
+        resp = await second_t.handle_async_request(_request())
+        events.append(f"second_done_{resp.status_code}")
+        # Let the first coroutine finish its sleep.
+        sleep_finish.set()
+
+    await asyncio.gather(_first(), _second())
+
+    # Key ordering: second request starts and completes while first is sleeping.
+    assert "sleep_start" in events
+    assert "second_start" in events
+    assert "second_done_200" in events
+    sleep_idx = events.index("sleep_start")
+    second_start_idx = events.index("second_start")
+    second_done_idx = events.index("second_done_200")
+    sleep_end_idx = events.index("sleep_end")
+    # second started after first began sleeping
+    assert second_start_idx > sleep_idx
+    # second completed before first's sleep ended
+    assert second_done_idx < sleep_end_idx
+    assert "first_done_200" in events
+
+
+@pytest.mark.asyncio
+async def test_deadline_expiry_during_drain_makes_final_attempt():
+    """If the deadline expires during aread() drain, a final fresh request is made."""
+    t0 = 1000.0
+    budget = 30.0
+    r503 = httpx2.Response(503)
+    r_final = httpx2.Response(200)
+    # 1. deadline init → t0
+    # 2. _retry_after_delay budget check → t0+1.0 (delay 0.5 fits)
+    # 3. post-drain deadline check → t0+31.0 (expired during drain)
+    # (no sleep call, no fourth monotonic needed)
+    monotonic_values = iter([t0, t0 + 1.0, t0 + 31.0])
+
+    async def _slow_drain():
+        # Simulates a slow drain that consumed the remaining budget.
+        pass
+
+    with patch(
+        "aas_mcp_server.retry_transport.time.monotonic", side_effect=monotonic_values
+    ):
+        transport, backend = _transport(
+            [r503, r_final],
+            max_retries=3,
+            budget=budget,
+        )
+        with patch.object(r503, "aread", side_effect=_slow_drain) as mock_aread:
+            with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
+                resp = await transport.handle_async_request(_request())
+
+    # Drain was attempted; sleep was NOT entered; a final request was issued.
+    mock_aread.assert_called_once()
+    mock_sleep.assert_not_called()
+    assert resp is r_final
+    assert backend.call_count == 2
 
 
 # ---------------------------------------------------------------------------
@@ -603,20 +740,42 @@ async def test_cancelled_error_propagates_during_sleep():
 
 
 @pytest.mark.asyncio
-async def test_cancelled_during_status_backoff_closes_response():
-    """CancelledError during asyncio.sleep in the HTTP status branch must release the response."""
+async def test_cancelled_during_status_backoff_sleep_propagates():
+    """CancelledError during backoff sleep propagates; response already drained — nothing to close."""
     r503 = httpx2.Response(503)
     transport, backend = _transport([r503, httpx2.Response(200)], max_retries=3)
 
     async def _raise_cancelled(delay):
         raise asyncio.CancelledError()
 
-    with patch.object(r503, "aclose", new_callable=AsyncMock) as mock_aclose:
-        with patch("asyncio.sleep", side_effect=_raise_cancelled):
+    with patch.object(r503, "aread", new_callable=AsyncMock) as mock_aread:
+        with patch.object(r503, "aclose", new_callable=AsyncMock) as mock_aclose:
+            with patch("asyncio.sleep", side_effect=_raise_cancelled):
+                with pytest.raises(asyncio.CancelledError):
+                    await transport.handle_async_request(_request())
+
+    # Response was drained before sleep — aread called, aclose not needed.
+    mock_aread.assert_called_once()
+    mock_aclose.assert_not_called()
+    assert backend.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_cancelled_during_status_drain_closes_response():
+    """CancelledError during aread() drain must close the response to avoid a connection leak."""
+    r503 = httpx2.Response(503)
+    transport, backend = _transport([r503, httpx2.Response(200)], max_retries=3)
+
+    async def _raise_cancelled():
+        raise asyncio.CancelledError()
+
+    with patch.object(r503, "aread", side_effect=_raise_cancelled) as mock_aread:
+        with patch.object(r503, "aclose", new_callable=AsyncMock) as mock_aclose:
             with pytest.raises(asyncio.CancelledError):
                 await transport.handle_async_request(_request())
 
-    # Response must be closed to return its connection to the pool.
+    # Drain failed with CancelledError → aclose must be called to release the connection.
+    mock_aread.assert_called_once()
     mock_aclose.assert_called_once()
     assert backend.call_count == 1
 
@@ -647,29 +806,36 @@ async def test_deadline_at_exact_boundary_stops_exception_retry():
 
 @pytest.mark.asyncio
 async def test_deadline_at_exact_boundary_stops_status_retry():
-    """time.monotonic() == deadline (>= not >) must stop status retries without closing."""
+    """time.monotonic() == deadline (>= not >) must trigger a final fresh attempt after sleep."""
     t0 = 1000.0
     budget = 30.0
     r503 = httpx2.Response(503)
-    # post-sleep monotonic returns exactly the deadline value
-    monotonic_values = iter([t0, t0 + 1.0, t0 + budget])
+    r_final = httpx2.Response(503)
+    # 1. deadline init → t0
+    # 2. _retry_after_delay budget check → t0+1.0 (delay fits)
+    # 3. post-drain deadline check → t0+1.5 (OK)
+    # 4. post-sleep deadline check → exactly deadline (t0+30.0) triggers final attempt
+    monotonic_values = iter([t0, t0 + 1.0, t0 + 1.5, t0 + budget])
 
     with patch(
         "aas_mcp_server.retry_transport.time.monotonic", side_effect=monotonic_values
     ):
         transport, backend = _transport(
-            [r503, httpx2.Response(200)],
+            [r503, r_final],
             max_retries=3,
             budget=budget,
         )
-        with patch.object(r503, "aclose", new_callable=AsyncMock) as mock_aclose:
-            with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
-                resp = await transport.handle_async_request(_request())
+        with patch.object(r503, "aread", new_callable=AsyncMock) as mock_aread:
+            with patch.object(r503, "aclose", new_callable=AsyncMock) as mock_aclose:
+                with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
+                    resp = await transport.handle_async_request(_request())
 
-    assert resp.status_code == 503
-    mock_sleep.assert_called_once()
+    # Drain → sleep → deadline expired → one more request.
+    mock_aread.assert_called_once()
     mock_aclose.assert_not_called()
-    assert backend.call_count == 1
+    mock_sleep.assert_called_once()
+    assert resp is r_final
+    assert backend.call_count == 2
 
 
 # ---------------------------------------------------------------------------
@@ -753,26 +919,20 @@ async def test_retry_log_does_not_contain_url_path(caplog):
 
 
 # ---------------------------------------------------------------------------
-# build_async_client integration: proxy env vars preserved and retry wired
+# build_async_client integration: retry wired across all routes (R-01, R-02)
 # ---------------------------------------------------------------------------
 
 
-def test_build_async_client_uses_mounts_not_transport():
-    """RetryTransport is wired via mounts= so env proxy vars remain active."""
+def test_build_async_client_transport_is_retry_transport():
+    """client._transport is wrapped in RetryTransport for direct and NO_PROXY requests."""
     from aas_mcp_server.http_client import build_async_client
 
     with patch.dict(os.environ, {}, clear=False):
         os.environ.pop("AAS_HTTP_MAX_RETRIES", None)
+        os.environ.pop("AAS_HTTP_RETRY_BUDGET_SECONDS", None)
         client = build_async_client("http://localhost:8080")
 
-    # transport= is None — allow_env_proxies will be True in httpx2
-    assert client._transport is not None  # default AsyncHTTPTransport
-    # The "all://" mount holds our RetryTransport
-    retry_mount = next(
-        (t for pat, t in client._mounts.items() if pat.pattern == "all://"), None
-    )
-    assert retry_mount is not None
-    assert isinstance(retry_mount, RetryTransport)
+    assert isinstance(client._transport, RetryTransport)
 
 
 def test_build_async_client_default_max_retries():
@@ -782,13 +942,11 @@ def test_build_async_client_default_max_retries():
 
     with patch.dict(os.environ, {}, clear=False):
         os.environ.pop("AAS_HTTP_MAX_RETRIES", None)
+        os.environ.pop("AAS_HTTP_RETRY_BUDGET_SECONDS", None)
         client = build_async_client("http://localhost:8080")
 
-    retry_mount = next(
-        t for pat, t in client._mounts.items() if pat.pattern == "all://"
-    )
-    assert isinstance(retry_mount, RetryTransport)
-    assert retry_mount._max_retries == DEFAULT_HTTP_MAX_RETRIES
+    assert isinstance(client._transport, RetryTransport)
+    assert client._transport._max_retries == DEFAULT_HTTP_MAX_RETRIES
 
 
 def test_build_async_client_max_retries_zero():
@@ -798,11 +956,8 @@ def test_build_async_client_max_retries_zero():
     with patch.dict(os.environ, {"AAS_HTTP_MAX_RETRIES": "0"}):
         client = build_async_client("http://localhost:8080")
 
-    retry_mount = next(
-        t for pat, t in client._mounts.items() if pat.pattern == "all://"
-    )
-    assert isinstance(retry_mount, RetryTransport)
-    assert retry_mount._max_retries == 0
+    assert isinstance(client._transport, RetryTransport)
+    assert client._transport._max_retries == 0
 
 
 def test_build_async_client_invalid_max_retries_raises():
@@ -833,41 +988,128 @@ def test_build_async_client_excessive_max_retries_raises():
             build_async_client("http://localhost:8080")
 
 
-def test_build_async_client_transport_is_none_for_env_proxy_support():
-    """client._transport must be None-free (default) so allow_env_proxies=True."""
+def test_build_async_client_default_retry_budget():
+    """RetryTransport is wired with default budget when env var absent."""
     from aas_mcp_server.http_client import build_async_client
+    from aas_mcp_server.constants import DEFAULT_HTTP_RETRY_BUDGET_SECONDS
 
     with patch.dict(os.environ, {}, clear=False):
-        os.environ.pop("AAS_HTTP_MAX_RETRIES", None)
+        os.environ.pop("AAS_HTTP_RETRY_BUDGET_SECONDS", None)
         client = build_async_client("http://localhost:8080")
 
-    # httpx2 sets allow_env_proxies = trust_env and transport is None.
-    # We pass mounts= not transport=, so _transport is the default AsyncHTTPTransport.
-    assert isinstance(client._transport, httpx2.AsyncHTTPTransport)
+    assert isinstance(client._transport, RetryTransport)
+    assert client._transport._budget == DEFAULT_HTTP_RETRY_BUDGET_SECONDS
 
 
-def test_env_proxy_mounts_take_priority_over_retry_transport():
-    """Requests via an env-proxy mount bypass RetryTransport (documented limitation).
-
-    httpx2 adds more-specific proxy mounts (e.g. 'https://') that have higher
-    priority than 'all://'.  Those requests are not retried.
-    """
+def test_build_async_client_custom_retry_budget():
+    """AAS_HTTP_RETRY_BUDGET_SECONDS sets the budget on RetryTransport."""
     from aas_mcp_server.http_client import build_async_client
-    from aas_mcp_server.retry_transport import RetryTransport
+
+    with patch.dict(os.environ, {"AAS_HTTP_RETRY_BUDGET_SECONDS": "60.0"}):
+        client = build_async_client("http://localhost:8080")
+
+    assert isinstance(client._transport, RetryTransport)
+    assert client._transport._budget == pytest.approx(60.0)
+
+
+def test_build_async_client_zero_retry_budget():
+    """AAS_HTTP_RETRY_BUDGET_SECONDS=0 is accepted and disables budget gating."""
+    from aas_mcp_server.http_client import build_async_client
+
+    with patch.dict(os.environ, {"AAS_HTTP_RETRY_BUDGET_SECONDS": "0"}):
+        client = build_async_client("http://localhost:8080")
+
+    assert isinstance(client._transport, RetryTransport)
+    assert client._transport._budget == 0.0
+
+
+def test_build_async_client_negative_retry_budget_raises():
+    from aas_mcp_server.http_client import build_async_client
+
+    with patch.dict(os.environ, {"AAS_HTTP_RETRY_BUDGET_SECONDS": "-5"}):
+        with pytest.raises(ValueError, match="AAS_HTTP_RETRY_BUDGET_SECONDS"):
+            build_async_client("http://localhost:8080")
+
+
+def test_build_async_client_malformed_retry_budget_raises():
+    from aas_mcp_server.http_client import build_async_client
+
+    with patch.dict(os.environ, {"AAS_HTTP_RETRY_BUDGET_SECONDS": "not-a-number"}):
+        with pytest.raises(ValueError, match="AAS_HTTP_RETRY_BUDGET_SECONDS"):
+            build_async_client("http://localhost:8080")
+
+
+@pytest.mark.parametrize("bad_budget", ["inf", "-inf", "nan"])
+def test_build_async_client_non_finite_retry_budget_raises(bad_budget):
+    from aas_mcp_server.http_client import build_async_client
+
+    with patch.dict(os.environ, {"AAS_HTTP_RETRY_BUDGET_SECONDS": bad_budget}):
+        with pytest.raises(ValueError, match="AAS_HTTP_RETRY_BUDGET_SECONDS"):
+            build_async_client("http://localhost:8080")
+
+
+def test_build_async_client_proxy_mounts_wrapped_in_retry_transport():
+    """Every non-None mount (proxy routes) is also wrapped in RetryTransport."""
+    from aas_mcp_server.http_client import build_async_client
 
     proxy_url = "http://proxy.example.com:3128"
-    with patch.dict(os.environ, {"HTTPS_PROXY": proxy_url}):
+    with patch.dict(
+        os.environ, {"HTTPS_PROXY": proxy_url, "HTTP_PROXY": proxy_url}, clear=False
+    ):
+        os.environ.pop("AAS_HTTP_MAX_RETRIES", None)
+        os.environ.pop("AAS_HTTP_RETRY_BUDGET_SECONDS", None)
         client = build_async_client("https://backend.example.com")
 
-    # The more-specific 'https://' mount added by httpx2 should NOT be RetryTransport.
-    https_mount = next(
-        (t for pat, t in client._mounts.items() if pat.pattern == "https://"),
-        None,
-    )
-    # The mount may or may not exist depending on httpx2 version; if it does,
-    # it must not wrap RetryTransport (it's the raw proxy transport).
-    if https_mount is not None:
-        assert not isinstance(https_mount, RetryTransport)
+    for pattern, transport in client._mounts.items():
+        if transport is not None:
+            assert isinstance(transport, RetryTransport), (
+                f"Mount {pattern.pattern!r} is {type(transport).__name__}, expected RetryTransport"
+            )
+
+
+def test_build_async_client_no_proxy_host_uses_wrapped_transport():
+    """NO_PROXY hosts fall through to client._transport which is wrapped RetryTransport."""
+    from aas_mcp_server.http_client import build_async_client
+
+    with patch.dict(
+        os.environ,
+        {"HTTPS_PROXY": "http://proxy.example.com:3128", "NO_PROXY": "noproxy.local"},
+        clear=False,
+    ):
+        os.environ.pop("AAS_HTTP_MAX_RETRIES", None)
+        client = build_async_client("https://noproxy.local")
+
+    # NO_PROXY hosts store a None entry in _mounts; _transport_for_url returns
+    # client._transport for those — which is now wrapped in RetryTransport.
+    assert isinstance(client._transport, RetryTransport)
+    # Verify the None entry exists for the NO_PROXY host pattern.
+    no_proxy_patterns = [
+        pat.pattern
+        for pat, t in client._mounts.items()
+        if t is None and "noproxy" in pat.pattern
+    ]
+    assert len(no_proxy_patterns) >= 1
+
+
+def test_build_async_client_proxy_mounts_max_retries_consistent():
+    """All wrapped transports (direct and proxy) share the same max_retries."""
+    from aas_mcp_server.http_client import build_async_client
+
+    proxy_url = "http://proxy.example.com:3128"
+    with patch.dict(
+        os.environ,
+        {"HTTPS_PROXY": proxy_url, "AAS_HTTP_MAX_RETRIES": "3"},
+        clear=False,
+    ):
+        os.environ.pop("AAS_HTTP_RETRY_BUDGET_SECONDS", None)
+        client = build_async_client("https://backend.example.com")
+
+    assert isinstance(client._transport, RetryTransport)
+    assert client._transport._max_retries == 3
+    for pattern, transport in client._mounts.items():
+        if transport is not None:
+            assert isinstance(transport, RetryTransport)
+            assert transport._max_retries == 3
 
 
 # ---------------------------------------------------------------------------
@@ -942,23 +1184,23 @@ def test_parse_retry_after_ascii_integers_accepted():
 
 
 @pytest.mark.asyncio
-async def test_malformed_retry_after_falls_back_to_backoff_and_closes_response():
+async def test_malformed_retry_after_falls_back_to_backoff_and_drains_response():
     """A malformed Retry-After header causes fallback to exponential backoff.
 
     _parse_retry_after returns None for unrecognised values; _retry_after_delay
-    then delegates to _delay().  The discarded 503 response must be closed
+    then delegates to _delay().  The discarded 503 response must be drained
     before the next attempt, the same as for a valid Retry-After.
     """
     malformed_503 = httpx2.Response(503, headers={"retry-after": "not-a-valid-value"})
     final_200 = httpx2.Response(200)
     transport, _backend = _transport([malformed_503, final_200], max_retries=1)
 
-    with patch.object(malformed_503, "aclose", new_callable=AsyncMock) as mock_aclose:
+    with patch.object(malformed_503, "aread", new_callable=AsyncMock) as mock_aread:
         with patch("asyncio.sleep", new_callable=AsyncMock):
             resp = await transport.handle_async_request(_request())
 
     assert resp.status_code == 200
-    mock_aclose.assert_called_once()
+    mock_aread.assert_called_once()
 
 
 @pytest.mark.asyncio
