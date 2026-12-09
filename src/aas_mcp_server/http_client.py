@@ -334,8 +334,8 @@ def build_async_client(
     Configuration:
         AAS_HTTP_RETRY_BUDGET_SECONDS: Maximum wall-clock seconds from the first
             attempt before no new retry may start.  Defaults to
-            DEFAULT_HTTP_RETRY_BUDGET_SECONDS (30 s).  Set to 0 to disable the
-            budget (retries are still bounded by AAS_HTTP_MAX_RETRIES).
+            DEFAULT_HTTP_RETRY_BUDGET_SECONDS (30 s).  Set to 0 to prevent any
+            retry from starting (the first attempt's response is always returned).
     """
     validate_backend_url(base_url)
 

@@ -299,46 +299,40 @@ async def test_deadline_stops_exception_retry_after_sleep():
 
 
 @pytest.mark.asyncio
-async def test_deadline_stops_status_retry_after_sleep_makes_final_attempt():
-    """Deadline expiring during backoff sleep causes one final attempt for a fresh response.
+async def test_deadline_stops_status_retry_after_sleep_returns_closed_response():
+    """Deadline expiring during backoff sleep returns the already-closed 503, no new request.
 
-    The intermediate 503 is drained before sleeping.  After the deadline expires
-    during sleep, a final request is issued so the caller receives a fresh (non-drained)
-    response instead of the already-consumed 503.
+    The intermediate 503 is closed (aclose) before sleeping.  After the deadline
+    expires during sleep, the closed response is returned to the caller — no new
+    network request is made.  The closed response retains its status code and headers.
     """
     t0 = 1000.0
     budget = 30.0
     r503 = httpx2.Response(503)
-    r_final = httpx2.Response(503)  # server still 503 on the final attempt
     # monotonic call sequence:
     # 1. deadline init → t0
     # 2. _delay budget check → t0+1.0 (remaining=29s, 0.5s fits)
-    # 3. post-drain deadline check → t0+1.5 (still OK)
-    # 4. post-sleep deadline check → t0+31.0 (expired)
+    # 3. post-aclose deadline check → t0+1.5 (still OK)
+    # 4. post-sleep deadline check → t0+31.0 (expired → return closed r503)
     monotonic_values = iter([t0, t0 + 1.0, t0 + 1.5, t0 + 31.0])
 
     with patch(
         "aas_mcp_server.retry_transport.time.monotonic", side_effect=monotonic_values
     ):
         transport, backend = _transport(
-            [r503, r_final],
+            [r503],
             max_retries=3,
             budget=budget,
         )
-        with patch.object(r503, "aread", new_callable=AsyncMock) as mock_aread:
-            with patch.object(
-                r_final, "aread", new_callable=AsyncMock
-            ) as mock_final_read:
-                with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
-                    resp = await transport.handle_async_request(_request())
+        with patch.object(r503, "aclose", new_callable=AsyncMock) as mock_aclose:
+            with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
+                resp = await transport.handle_async_request(_request())
 
-    # Intermediate 503 was drained; sleep ran; then final attempt was made.
-    mock_aread.assert_called_once()
+    # aclose called; sleep ran; deadline expired → closed r503 returned, no new request.
+    mock_aclose.assert_called_once()
     mock_sleep.assert_called_once()
-    # The final response (r_final) is returned to caller — not drained by us.
-    mock_final_read.assert_not_called()
-    assert resp is r_final
-    assert backend.call_count == 2
+    assert resp is r503
+    assert backend.call_count == 1
 
 
 @pytest.mark.asyncio
@@ -402,18 +396,18 @@ async def test_budget_exhausted_stops_on_status():
 
 
 @pytest.mark.asyncio
-async def test_discarded_response_is_drained_before_retry():
-    """A 503 response that triggers a retry must have aread() called (drains and releases connection)."""
+async def test_discarded_response_is_closed_before_retry():
+    """A 503 response that triggers a retry must have aclose() called (releases connection without buffering)."""
     discarded = httpx2.Response(503)
     final = httpx2.Response(200)
     transport, backend = _transport([discarded, final])
 
-    with patch.object(discarded, "aread", new_callable=AsyncMock) as mock_read:
+    with patch.object(discarded, "aclose", new_callable=AsyncMock) as mock_close:
         with patch("asyncio.sleep", new_callable=AsyncMock):
             resp = await transport.handle_async_request(_request())
 
     assert resp.status_code == 200
-    mock_read.assert_called_once()
+    mock_close.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -451,17 +445,17 @@ async def test_exhausted_final_503_not_closed():
 
 
 @pytest.mark.asyncio
-async def test_multiple_discarded_responses_all_drained():
-    """Each intermediate 503/502 is drained exactly once before the next attempt."""
+async def test_multiple_discarded_responses_all_closed():
+    """Each intermediate 503/502 is closed exactly once before the next attempt."""
     r1 = httpx2.Response(503)
     r2 = httpx2.Response(502)
     r3 = httpx2.Response(200)
     transport, backend = _transport([r1, r2, r3], max_retries=3)
 
     with (
-        patch.object(r1, "aread", new_callable=AsyncMock) as mc1,
-        patch.object(r2, "aread", new_callable=AsyncMock) as mc2,
-        patch.object(r3, "aread", new_callable=AsyncMock) as mc3,
+        patch.object(r1, "aclose", new_callable=AsyncMock) as mc1,
+        patch.object(r2, "aclose", new_callable=AsyncMock) as mc2,
+        patch.object(r3, "aclose", new_callable=AsyncMock) as mc3,
         patch("asyncio.sleep", new_callable=AsyncMock),
     ):
         resp = await transport.handle_async_request(_request())
@@ -474,13 +468,13 @@ async def test_multiple_discarded_responses_all_drained():
 
 @pytest.mark.asyncio
 async def test_connection_released_during_backoff_allows_concurrent_requests():
-    """Draining the intermediate 503 before sleeping releases the connection so other
+    """Closing the intermediate 503 (aclose) before sleeping releases the connection so other
     coroutines can acquire it during the backoff window.
 
     Regression test for R-03: pool size 1, two coroutines.  The first makes a
-    request that gets a 503, drains it (releasing the connection), then sleeps.
+    request that gets a 503, closes it (releasing the connection), then sleeps.
     While it sleeps, the second coroutine should be able to acquire the same
-    connection and complete its request.  Without the drain-before-sleep fix the
+    connection and complete its request.  Without the aclose-before-sleep fix the
     second coroutine would block until after the first coroutine's sleep ended.
     """
     import asyncio
@@ -527,7 +521,7 @@ async def test_connection_released_during_backoff_allows_concurrent_requests():
         events.append(f"first_done_{resp.status_code}")
 
     async def _second():
-        # Wait until the first coroutine has started sleeping (i.e. it has drained
+        # Wait until the first coroutine has started sleeping (i.e. it has closed
         # the 503 and released the connection).
         await sleep_started.wait()
         events.append("second_start")
@@ -556,39 +550,34 @@ async def test_connection_released_during_backoff_allows_concurrent_requests():
 
 
 @pytest.mark.asyncio
-async def test_deadline_expiry_during_drain_makes_final_attempt():
-    """If the deadline expires during aread() drain, a final fresh request is made."""
+async def test_deadline_expiry_during_aclose_returns_closed_response():
+    """If the deadline expires after aclose(), the closed response is returned without a new request."""
     t0 = 1000.0
     budget = 30.0
     r503 = httpx2.Response(503)
-    r_final = httpx2.Response(200)
     # 1. deadline init → t0
     # 2. _retry_after_delay budget check → t0+1.0 (delay 0.5 fits)
-    # 3. post-drain deadline check → t0+31.0 (expired during drain)
+    # 3. post-aclose deadline check → t0+31.0 (expired)
     # (no sleep call, no fourth monotonic needed)
     monotonic_values = iter([t0, t0 + 1.0, t0 + 31.0])
-
-    async def _slow_drain():
-        # Simulates a slow drain that consumed the remaining budget.
-        pass
 
     with patch(
         "aas_mcp_server.retry_transport.time.monotonic", side_effect=monotonic_values
     ):
         transport, backend = _transport(
-            [r503, r_final],
+            [r503],
             max_retries=3,
             budget=budget,
         )
-        with patch.object(r503, "aread", side_effect=_slow_drain) as mock_aread:
+        with patch.object(r503, "aclose", new_callable=AsyncMock) as mock_aclose:
             with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
                 resp = await transport.handle_async_request(_request())
 
-    # Drain was attempted; sleep was NOT entered; a final request was issued.
-    mock_aread.assert_called_once()
+    # aclose was called; sleep was NOT entered; closed r503 returned without new request.
+    mock_aclose.assert_called_once()
     mock_sleep.assert_not_called()
-    assert resp is r_final
-    assert backend.call_count == 2
+    assert resp is r503
+    assert backend.call_count == 1
 
 
 # ---------------------------------------------------------------------------
@@ -741,41 +730,19 @@ async def test_cancelled_error_propagates_during_sleep():
 
 @pytest.mark.asyncio
 async def test_cancelled_during_status_backoff_sleep_propagates():
-    """CancelledError during backoff sleep propagates; response already drained — nothing to close."""
+    """CancelledError during backoff sleep propagates; connection already released via aclose()."""
     r503 = httpx2.Response(503)
     transport, backend = _transport([r503, httpx2.Response(200)], max_retries=3)
 
     async def _raise_cancelled(delay):
         raise asyncio.CancelledError()
 
-    with patch.object(r503, "aread", new_callable=AsyncMock) as mock_aread:
-        with patch.object(r503, "aclose", new_callable=AsyncMock) as mock_aclose:
-            with patch("asyncio.sleep", side_effect=_raise_cancelled):
-                with pytest.raises(asyncio.CancelledError):
-                    await transport.handle_async_request(_request())
-
-    # Response was drained before sleep — aread called, aclose not needed.
-    mock_aread.assert_called_once()
-    mock_aclose.assert_not_called()
-    assert backend.call_count == 1
-
-
-@pytest.mark.asyncio
-async def test_cancelled_during_status_drain_closes_response():
-    """CancelledError during aread() drain must close the response to avoid a connection leak."""
-    r503 = httpx2.Response(503)
-    transport, backend = _transport([r503, httpx2.Response(200)], max_retries=3)
-
-    async def _raise_cancelled():
-        raise asyncio.CancelledError()
-
-    with patch.object(r503, "aread", side_effect=_raise_cancelled) as mock_aread:
-        with patch.object(r503, "aclose", new_callable=AsyncMock) as mock_aclose:
+    with patch.object(r503, "aclose", new_callable=AsyncMock) as mock_aclose:
+        with patch("asyncio.sleep", side_effect=_raise_cancelled):
             with pytest.raises(asyncio.CancelledError):
                 await transport.handle_async_request(_request())
 
-    # Drain failed with CancelledError → aclose must be called to release the connection.
-    mock_aread.assert_called_once()
+    # aclose was called before sleep — connection released before cancellation.
     mock_aclose.assert_called_once()
     assert backend.call_count == 1
 
@@ -806,36 +773,33 @@ async def test_deadline_at_exact_boundary_stops_exception_retry():
 
 @pytest.mark.asyncio
 async def test_deadline_at_exact_boundary_stops_status_retry():
-    """time.monotonic() == deadline (>= not >) must trigger a final fresh attempt after sleep."""
+    """time.monotonic() == deadline (>= not >) must stop status retries and return closed response."""
     t0 = 1000.0
     budget = 30.0
     r503 = httpx2.Response(503)
-    r_final = httpx2.Response(503)
     # 1. deadline init → t0
     # 2. _retry_after_delay budget check → t0+1.0 (delay fits)
-    # 3. post-drain deadline check → t0+1.5 (OK)
-    # 4. post-sleep deadline check → exactly deadline (t0+30.0) triggers final attempt
+    # 3. post-aclose deadline check → t0+1.5 (OK)
+    # 4. post-sleep deadline check → exactly deadline (t0+30.0) → return closed r503
     monotonic_values = iter([t0, t0 + 1.0, t0 + 1.5, t0 + budget])
 
     with patch(
         "aas_mcp_server.retry_transport.time.monotonic", side_effect=monotonic_values
     ):
         transport, backend = _transport(
-            [r503, r_final],
+            [r503],
             max_retries=3,
             budget=budget,
         )
-        with patch.object(r503, "aread", new_callable=AsyncMock) as mock_aread:
-            with patch.object(r503, "aclose", new_callable=AsyncMock) as mock_aclose:
-                with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
-                    resp = await transport.handle_async_request(_request())
+        with patch.object(r503, "aclose", new_callable=AsyncMock) as mock_aclose:
+            with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
+                resp = await transport.handle_async_request(_request())
 
-    # Drain → sleep → deadline expired → one more request.
-    mock_aread.assert_called_once()
-    mock_aclose.assert_not_called()
+    # aclose → sleep → deadline at exact boundary → closed r503 returned, no new request.
+    mock_aclose.assert_called_once()
     mock_sleep.assert_called_once()
-    assert resp is r_final
-    assert backend.call_count == 2
+    assert resp is r503
+    assert backend.call_count == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1013,7 +977,7 @@ def test_build_async_client_custom_retry_budget():
 
 
 def test_build_async_client_zero_retry_budget():
-    """AAS_HTTP_RETRY_BUDGET_SECONDS=0 is accepted and disables budget gating."""
+    """AAS_HTTP_RETRY_BUDGET_SECONDS=0 is accepted and prevents any retry from starting."""
     from aas_mcp_server.http_client import build_async_client
 
     with patch.dict(os.environ, {"AAS_HTTP_RETRY_BUDGET_SECONDS": "0"}):
@@ -1184,23 +1148,23 @@ def test_parse_retry_after_ascii_integers_accepted():
 
 
 @pytest.mark.asyncio
-async def test_malformed_retry_after_falls_back_to_backoff_and_drains_response():
+async def test_malformed_retry_after_falls_back_to_backoff_and_closes_response():
     """A malformed Retry-After header causes fallback to exponential backoff.
 
     _parse_retry_after returns None for unrecognised values; _retry_after_delay
-    then delegates to _delay().  The discarded 503 response must be drained
+    then delegates to _delay().  The discarded 503 response must be closed
     before the next attempt, the same as for a valid Retry-After.
     """
     malformed_503 = httpx2.Response(503, headers={"retry-after": "not-a-valid-value"})
     final_200 = httpx2.Response(200)
     transport, _backend = _transport([malformed_503, final_200], max_retries=1)
 
-    with patch.object(malformed_503, "aread", new_callable=AsyncMock) as mock_aread:
+    with patch.object(malformed_503, "aclose", new_callable=AsyncMock) as mock_aclose:
         with patch("asyncio.sleep", new_callable=AsyncMock):
             resp = await transport.handle_async_request(_request())
 
     assert resp.status_code == 200
-    mock_aread.assert_called_once()
+    mock_aclose.assert_called_once()
 
 
 @pytest.mark.asyncio
