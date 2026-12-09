@@ -43,7 +43,9 @@ class _Backend:
 
 def _transport(responses, max_retries=3, budget=30.0):
     backend = _Backend(responses)
-    transport = RetryTransport(httpx2.MockTransport(backend), max_retries=max_retries, budget=budget)
+    transport = RetryTransport(
+        httpx2.MockTransport(backend), max_retries=max_retries, budget=budget
+    )
     return transport, backend
 
 
@@ -89,11 +91,13 @@ async def test_non_safe_methods_not_retried(method):
 
 @pytest.mark.asyncio
 async def test_retries_on_connect_error_then_success():
-    transport, backend = _transport([
-        httpx2.ConnectError("refused"),
-        httpx2.ConnectError("refused"),
-        httpx2.Response(200),
-    ])
+    transport, backend = _transport(
+        [
+            httpx2.ConnectError("refused"),
+            httpx2.ConnectError("refused"),
+            httpx2.Response(200),
+        ]
+    )
     with patch("asyncio.sleep", new_callable=AsyncMock):
         resp = await transport.handle_async_request(_request())
     assert resp.status_code == 200
@@ -102,10 +106,12 @@ async def test_retries_on_connect_error_then_success():
 
 @pytest.mark.asyncio
 async def test_retries_on_remote_protocol_error():
-    transport, backend = _transport([
-        httpx2.RemoteProtocolError("peer closed"),
-        httpx2.Response(200),
-    ])
+    transport, backend = _transport(
+        [
+            httpx2.RemoteProtocolError("peer closed"),
+            httpx2.Response(200),
+        ]
+    )
     with patch("asyncio.sleep", new_callable=AsyncMock):
         resp = await transport.handle_async_request(_request())
     assert resp.status_code == 200
@@ -114,12 +120,17 @@ async def test_retries_on_remote_protocol_error():
 
 @pytest.mark.asyncio
 async def test_connect_error_exhausted_reraises():
-    transport, backend = _transport([
-        httpx2.ConnectError("refused"),
-        httpx2.ConnectError("refused"),
-        httpx2.ConnectError("refused"),
-        httpx2.ConnectError("refused"),  # attempt 3 (index=3) == max_retries=3 → raise
-    ], max_retries=3)
+    transport, backend = _transport(
+        [
+            httpx2.ConnectError("refused"),
+            httpx2.ConnectError("refused"),
+            httpx2.ConnectError("refused"),
+            httpx2.ConnectError(
+                "refused"
+            ),  # attempt 3 (index=3) == max_retries=3 → raise
+        ],
+        max_retries=3,
+    )
     with patch("asyncio.sleep", new_callable=AsyncMock):
         with pytest.raises(httpx2.ConnectError):
             await transport.handle_async_request(_request())
@@ -134,10 +145,12 @@ async def test_connect_error_exhausted_reraises():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [502, 503, 504])
 async def test_retries_on_transient_status_codes(status):
-    transport, backend = _transport([
-        httpx2.Response(status),
-        httpx2.Response(200),
-    ])
+    transport, backend = _transport(
+        [
+            httpx2.Response(status),
+            httpx2.Response(200),
+        ]
+    )
     with patch("asyncio.sleep", new_callable=AsyncMock):
         resp = await transport.handle_async_request(_request())
     assert resp.status_code == 200
@@ -146,12 +159,15 @@ async def test_retries_on_transient_status_codes(status):
 
 @pytest.mark.asyncio
 async def test_transient_status_exhausted_returns_last_response():
-    transport, backend = _transport([
-        httpx2.Response(503),
-        httpx2.Response(503),
-        httpx2.Response(503),
-        httpx2.Response(503),  # attempt 3 == max_retries → return
-    ], max_retries=3)
+    transport, backend = _transport(
+        [
+            httpx2.Response(503),
+            httpx2.Response(503),
+            httpx2.Response(503),
+            httpx2.Response(503),  # attempt 3 == max_retries → return
+        ],
+        max_retries=3,
+    )
     with patch("asyncio.sleep", new_callable=AsyncMock):
         resp = await transport.handle_async_request(_request())
     assert resp.status_code == 503
@@ -175,9 +191,7 @@ async def test_non_retryable_status_returned_immediately():
 
 @pytest.mark.asyncio
 async def test_max_retries_zero_disables_on_exception():
-    transport, backend = _transport(
-        [httpx2.ConnectError("refused")], max_retries=0
-    )
+    transport, backend = _transport([httpx2.ConnectError("refused")], max_retries=0)
     with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
         with pytest.raises(httpx2.ConnectError):
             await transport.handle_async_request(_request())
@@ -209,9 +223,13 @@ async def test_deadline_stops_retry_when_budget_elapsed_during_request():
     # deadline = t0 + 30.0 = 1030.0
     # After first request (simulated elapsed=31s): monotonic() returns 1031.0
     # _delay returns min(0.5+jitter, 1031.0 - 1030.0) = negative → stop
-    monotonic_values = iter([t0, t0 + 31.0])  # one for deadline init, one for _delay check
+    monotonic_values = iter(
+        [t0, t0 + 31.0]
+    )  # one for deadline init, one for _delay check
 
-    with patch("aas_mcp_server.retry_transport.time.monotonic", side_effect=monotonic_values):
+    with patch(
+        "aas_mcp_server.retry_transport.time.monotonic", side_effect=monotonic_values
+    ):
         transport, backend = _transport(
             [httpx2.ConnectError("refused"), httpx2.Response(200)],
             max_retries=3,
@@ -231,7 +249,9 @@ async def test_deadline_stops_status_retry_when_budget_elapsed_during_request():
     t0 = 1000.0
     monotonic_values = iter([t0, t0 + 31.0])
 
-    with patch("aas_mcp_server.retry_transport.time.monotonic", side_effect=monotonic_values):
+    with patch(
+        "aas_mcp_server.retry_transport.time.monotonic", side_effect=monotonic_values
+    ):
         transport, backend = _transport(
             [httpx2.Response(503), httpx2.Response(200)],
             max_retries=3,
@@ -261,7 +281,9 @@ async def test_deadline_stops_exception_retry_after_sleep():
     # post-sleep monotonic returns t0+31 (past deadline) → raises
     monotonic_values = iter([t0, t0 + 1.0, t0 + 31.0])
 
-    with patch("aas_mcp_server.retry_transport.time.monotonic", side_effect=monotonic_values):
+    with patch(
+        "aas_mcp_server.retry_transport.time.monotonic", side_effect=monotonic_values
+    ):
         transport, backend = _transport(
             [httpx2.ConnectError("refused"), httpx2.Response(200)],
             max_retries=3,
@@ -286,7 +308,9 @@ async def test_deadline_stops_status_retry_after_sleep_response_not_closed():
     # post-sleep monotonic returns t0+31 (past deadline) → returns r503 without closing
     monotonic_values = iter([t0, t0 + 1.0, t0 + 31.0])
 
-    with patch("aas_mcp_server.retry_transport.time.monotonic", side_effect=monotonic_values):
+    with patch(
+        "aas_mcp_server.retry_transport.time.monotonic", side_effect=monotonic_values
+    ):
         transport, backend = _transport(
             [r503, httpx2.Response(200)],
             max_retries=3,
@@ -303,7 +327,6 @@ async def test_deadline_stops_status_retry_after_sleep_response_not_closed():
     assert backend.call_count == 1
 
 
-
 @pytest.mark.asyncio
 async def test_backoff_not_shortened_to_fit_budget():
     """Backoff delay that exceeds the remaining budget skips the retry (not shortened)."""
@@ -314,7 +337,9 @@ async def test_backoff_not_shortened_to_fit_budget():
     # Call sequence: [deadline init, _delay budget check]
     monotonic_values = iter([t0, t0 + 0.7])  # 1s budget, 0.7s elapsed → 0.3s remaining
 
-    with patch("aas_mcp_server.retry_transport.time.monotonic", side_effect=monotonic_values):
+    with patch(
+        "aas_mcp_server.retry_transport.time.monotonic", side_effect=monotonic_values
+    ):
         transport, backend = _transport(
             [httpx2.ConnectError("refused"), httpx2.Response(200)],
             max_retries=3,
@@ -436,10 +461,12 @@ async def test_multiple_discarded_responses_all_closed():
 
 @pytest.mark.asyncio
 async def test_retry_after_integer_used_as_delay():
-    transport, backend = _transport([
-        httpx2.Response(503, headers={"retry-after": "5"}),
-        httpx2.Response(200),
-    ])
+    transport, backend = _transport(
+        [
+            httpx2.Response(503, headers={"retry-after": "5"}),
+            httpx2.Response(200),
+        ]
+    )
     with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
         resp = await transport.handle_async_request(_request())
     assert resp.status_code == 200
@@ -451,10 +478,12 @@ async def test_retry_after_integer_used_as_delay():
 async def test_retry_after_httpdate_used_as_delay():
     future_ts = time.time() + 10
     http_date = time.strftime("%a, %d %b %Y %H:%M:%S GMT", time.gmtime(future_ts))
-    transport, backend = _transport([
-        httpx2.Response(503, headers={"retry-after": http_date}),
-        httpx2.Response(200),
-    ])
+    transport, backend = _transport(
+        [
+            httpx2.Response(503, headers={"retry-after": http_date}),
+            httpx2.Response(200),
+        ]
+    )
     with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
         resp = await transport.handle_async_request(_request())
     assert resp.status_code == 200
@@ -466,10 +495,13 @@ async def test_retry_after_httpdate_used_as_delay():
 @pytest.mark.asyncio
 async def test_retry_after_capped_at_max_wait():
     """Retry-After exceeding _RETRY_AFTER_MAX_WAIT skips the retry (not truncated)."""
-    transport, backend = _transport([
-        httpx2.Response(503, headers={"retry-after": "120"}),  # > 60s cap
-        httpx2.Response(200),
-    ], budget=120.0)
+    transport, backend = _transport(
+        [
+            httpx2.Response(503, headers={"retry-after": "120"}),  # > 60s cap
+            httpx2.Response(200),
+        ],
+        budget=120.0,
+    )
     with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
         resp = await transport.handle_async_request(_request())
     # Retry skipped — returns the 503 without retrying.
@@ -480,10 +512,13 @@ async def test_retry_after_capped_at_max_wait():
 @pytest.mark.asyncio
 async def test_retry_after_exceeds_budget_skips_retry():
     """Retry-After exceeding remaining budget skips the retry (not truncated)."""
-    transport, backend = _transport([
-        httpx2.Response(503, headers={"retry-after": "10"}),
-        httpx2.Response(200),
-    ], budget=5.0)
+    transport, backend = _transport(
+        [
+            httpx2.Response(503, headers={"retry-after": "10"}),
+            httpx2.Response(200),
+        ],
+        budget=5.0,
+    )
     with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
         resp = await transport.handle_async_request(_request())
     # Retry skipped — returns the 503 without retrying.
@@ -494,10 +529,12 @@ async def test_retry_after_exceeds_budget_skips_retry():
 @pytest.mark.asyncio
 async def test_retry_after_zero_retries_immediately():
     """Retry-After: 0 (or a past date) means retry immediately — asyncio.sleep(0) is called."""
-    transport, backend = _transport([
-        httpx2.Response(503, headers={"retry-after": "0"}),
-        httpx2.Response(200),
-    ])
+    transport, backend = _transport(
+        [
+            httpx2.Response(503, headers={"retry-after": "0"}),
+            httpx2.Response(200),
+        ]
+    )
     with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
         resp = await transport.handle_async_request(_request())
     assert resp.status_code == 200
@@ -510,10 +547,12 @@ async def test_retry_after_past_date_retries_immediately():
     """A past Retry-After date resolves to delay=0 and retries immediately."""
     past_ts = time.time() - 60
     http_date = time.strftime("%a, %d %b %Y %H:%M:%S GMT", time.gmtime(past_ts))
-    transport, backend = _transport([
-        httpx2.Response(503, headers={"retry-after": http_date}),
-        httpx2.Response(200),
-    ])
+    transport, backend = _transport(
+        [
+            httpx2.Response(503, headers={"retry-after": http_date}),
+            httpx2.Response(200),
+        ]
+    )
     with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
         resp = await transport.handle_async_request(_request())
     assert resp.status_code == 200
@@ -529,6 +568,7 @@ async def test_retry_after_past_date_retries_immediately():
 @pytest.mark.asyncio
 async def test_cancelled_error_propagates_during_request():
     """asyncio.CancelledError raised by the transport must propagate immediately."""
+
     async def _cancelled_transport(request):
         raise asyncio.CancelledError()
 
@@ -543,10 +583,13 @@ async def test_cancelled_error_propagates_during_request():
 @pytest.mark.asyncio
 async def test_cancelled_error_propagates_during_sleep():
     """CancelledError raised by asyncio.sleep must propagate without further retries."""
-    transport, backend = _transport([
-        httpx2.ConnectError("refused"),
-        httpx2.Response(200),
-    ], max_retries=3)
+    transport, backend = _transport(
+        [
+            httpx2.ConnectError("refused"),
+            httpx2.Response(200),
+        ],
+        max_retries=3,
+    )
 
     async def _raise_cancelled(delay):
         raise asyncio.CancelledError()
@@ -586,7 +629,9 @@ async def test_deadline_at_exact_boundary_stops_exception_retry():
     # post-sleep monotonic returns exactly the deadline value
     monotonic_values = iter([t0, t0 + 1.0, t0 + budget])
 
-    with patch("aas_mcp_server.retry_transport.time.monotonic", side_effect=monotonic_values):
+    with patch(
+        "aas_mcp_server.retry_transport.time.monotonic", side_effect=monotonic_values
+    ):
         transport, backend = _transport(
             [httpx2.ConnectError("refused"), httpx2.Response(200)],
             max_retries=3,
@@ -609,7 +654,9 @@ async def test_deadline_at_exact_boundary_stops_status_retry():
     # post-sleep monotonic returns exactly the deadline value
     monotonic_values = iter([t0, t0 + 1.0, t0 + budget])
 
-    with patch("aas_mcp_server.retry_transport.time.monotonic", side_effect=monotonic_values):
+    with patch(
+        "aas_mcp_server.retry_transport.time.monotonic", side_effect=monotonic_values
+    ):
         transport, backend = _transport(
             [r503, httpx2.Response(200)],
             max_retries=3,
@@ -687,10 +734,14 @@ def test_parse_retry_after_empty_returns_none():
 @pytest.mark.asyncio
 async def test_retry_log_does_not_contain_url_path(caplog):
     import logging
-    transport, backend = _transport([
-        httpx2.ConnectError("refused"),
-        httpx2.Response(200),
-    ], max_retries=1)
+
+    transport, backend = _transport(
+        [
+            httpx2.ConnectError("refused"),
+            httpx2.Response(200),
+        ],
+        max_retries=1,
+    )
     with patch("asyncio.sleep", new_callable=AsyncMock):
         with caplog.at_level(logging.DEBUG, logger="aas_mcp_server.retry_transport"):
             await transport.handle_async_request(
@@ -733,7 +784,9 @@ def test_build_async_client_default_max_retries():
         os.environ.pop("AAS_HTTP_MAX_RETRIES", None)
         client = build_async_client("http://localhost:8080")
 
-    retry_mount = next(t for pat, t in client._mounts.items() if pat.pattern == "all://")
+    retry_mount = next(
+        t for pat, t in client._mounts.items() if pat.pattern == "all://"
+    )
     assert isinstance(retry_mount, RetryTransport)
     assert retry_mount._max_retries == DEFAULT_HTTP_MAX_RETRIES
 
@@ -745,7 +798,9 @@ def test_build_async_client_max_retries_zero():
     with patch.dict(os.environ, {"AAS_HTTP_MAX_RETRIES": "0"}):
         client = build_async_client("http://localhost:8080")
 
-    retry_mount = next(t for pat, t in client._mounts.items() if pat.pattern == "all://")
+    retry_mount = next(
+        t for pat, t in client._mounts.items() if pat.pattern == "all://"
+    )
     assert isinstance(retry_mount, RetryTransport)
     assert retry_mount._max_retries == 0
 
@@ -771,7 +826,9 @@ def test_build_async_client_excessive_max_retries_raises():
     from aas_mcp_server.http_client import build_async_client
     from aas_mcp_server.constants import MAX_HTTP_MAX_RETRIES
 
-    with patch.dict(os.environ, {"AAS_HTTP_MAX_RETRIES": str(MAX_HTTP_MAX_RETRIES + 1)}):
+    with patch.dict(
+        os.environ, {"AAS_HTTP_MAX_RETRIES": str(MAX_HTTP_MAX_RETRIES + 1)}
+    ):
         with pytest.raises(ValueError, match="AAS_HTTP_MAX_RETRIES"):
             build_async_client("http://localhost:8080")
 
@@ -811,3 +868,89 @@ def test_env_proxy_mounts_take_priority_over_retry_transport():
     # it must not wrap RetryTransport (it's the raw proxy transport).
     if https_mount is not None:
         assert not isinstance(https_mount, RetryTransport)
+
+
+# ---------------------------------------------------------------------------
+# FINDING-01 regressions — _parse_retry_after robustness
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "²",  # U+00B2: latin-1 superscript, isdigit()=True but isdecimal()=False
+        "³",  # U+00B3: latin-1 superscript
+        "¹",  # U+00B9: latin-1 superscript
+        "inf",
+        "-inf",
+        "nan",
+        "1e999",  # overflows to inf
+        "-1",
+        "",
+        "not-a-date",
+    ],
+)
+def test_parse_retry_after_malformed_returns_none(header):
+    """Malformed and unicode-digit headers must return None, never raise."""
+    result = _parse_retry_after(header)
+    assert result is None
+
+
+def test_parse_retry_after_ascii_zero_accepted():
+    """Retry-After: 0 must still be accepted (retry immediately)."""
+    assert _parse_retry_after("0") == 0.0
+
+
+def test_parse_retry_after_ascii_integers_accepted():
+    """Standard ASCII integer Retry-After values must still be parsed correctly."""
+    assert _parse_retry_after("30") == 30.0
+    assert _parse_retry_after("  10  ") == 10.0
+
+
+@pytest.mark.asyncio
+async def test_malformed_retry_after_falls_back_to_backoff_and_closes_response():
+    """A malformed Retry-After header causes fallback to exponential backoff.
+
+    _parse_retry_after returns None for unrecognised values; _retry_after_delay
+    then delegates to _delay().  The discarded 503 response must be closed
+    before the next attempt, the same as for a valid Retry-After.
+    """
+    malformed_503 = httpx2.Response(503, headers={"retry-after": "not-a-valid-value"})
+    final_200 = httpx2.Response(200)
+    transport, _backend = _transport([malformed_503, final_200], max_retries=1)
+
+    with patch.object(malformed_503, "aclose", new_callable=AsyncMock) as mock_aclose:
+        with patch("asyncio.sleep", new_callable=AsyncMock):
+            resp = await transport.handle_async_request(_request())
+
+    assert resp.status_code == 200
+    mock_aclose.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# FINDING-02 regressions — RetryTransport constructor validation
+# ---------------------------------------------------------------------------
+
+
+def test_negative_max_retries_raises():
+    """Negative max_retries must raise ValueError, not cause UnboundLocalError later."""
+    with pytest.raises(ValueError, match="max_retries"):
+        RetryTransport(httpx2.AsyncHTTPTransport(), max_retries=-1)
+
+
+def test_negative_budget_raises():
+    """Negative budget must raise ValueError at construction time."""
+    with pytest.raises(ValueError, match="budget"):
+        RetryTransport(httpx2.AsyncHTTPTransport(), max_retries=2, budget=-1.0)
+
+
+def test_zero_max_retries_still_accepted():
+    """max_retries=0 (disable retries) must remain valid after the validation addition."""
+    t = RetryTransport(httpx2.AsyncHTTPTransport(), max_retries=0)
+    assert t._max_retries == 0
+
+
+def test_zero_budget_still_accepted():
+    """budget=0.0 must remain valid — it immediately exhausts the budget so no retries start."""
+    t = RetryTransport(httpx2.AsyncHTTPTransport(), max_retries=2, budget=0.0)
+    assert t._budget == 0.0

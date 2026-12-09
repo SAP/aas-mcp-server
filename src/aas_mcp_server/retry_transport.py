@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import email.utils
 import logging
+import math
 import random
 import time
 
@@ -51,6 +52,10 @@ class RetryTransport(httpx2.AsyncBaseTransport):
         max_retries: int = 2,
         budget: float = 30.0,
     ) -> None:
+        if max_retries < 0:
+            raise ValueError(f"max_retries must be >= 0, got {max_retries!r}")
+        if budget < 0:
+            raise ValueError(f"budget must be >= 0, got {budget!r}")
         self._transport = transport
         self._max_retries = max_retries
         self._budget = budget
@@ -83,7 +88,10 @@ class RetryTransport(httpx2.AsyncBaseTransport):
                     raise
                 continue
 
-            if response.status_code not in RETRY_STATUS_CODES or attempt == self._max_retries:
+            if (
+                response.status_code not in RETRY_STATUS_CODES
+                or attempt == self._max_retries
+            ):
                 return response
 
             delay = self._retry_after_delay(response, attempt, deadline)
@@ -153,13 +161,27 @@ class RetryTransport(httpx2.AsyncBaseTransport):
 
 
 def _parse_retry_after(value: str) -> float | None:
-    """Parse Retry-After as integer seconds or HTTP-date. Returns None on failure."""
+    """Parse Retry-After as integer seconds or HTTP-date. Returns None on failure.
+
+    Uses ``str.isdecimal()`` rather than ``str.isdigit()`` so that Unicode
+    superscripts and other non-ASCII digit-like characters (for which
+    ``isdigit()`` returns True but ``float()`` raises ``ValueError``) are
+    rejected and fall through to the HTTP-date branch rather than causing an
+    uncaught exception.  Extremely large and non-finite values are treated as
+    parse failures so the caller falls back to exponential backoff.
+    """
     stripped = value.strip()
-    if stripped.isdigit():
-        return float(stripped)
+    if stripped.isdecimal():
+        try:
+            seconds = float(stripped)
+        except (ValueError, OverflowError):
+            return None
+        if not math.isfinite(seconds):
+            return None
+        return seconds
     try:
         dt = email.utils.parsedate_to_datetime(stripped)
         delay = dt.timestamp() - time.time()
         return max(0.0, delay)
-    except ValueError:
+    except (ValueError, OSError, OverflowError):
         return None

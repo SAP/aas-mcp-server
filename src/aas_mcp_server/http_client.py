@@ -30,7 +30,6 @@ from urllib.parse import urlparse
 import httpx2
 from fastmcp.server.dependencies import get_http_headers
 
-from .tracing import TracedAsyncClient
 from .backend_auth import BackendTokenProvider, ForwardStrategy
 from .constants import (
     DEFAULT_HTTP_MAX_RETRIES,
@@ -45,6 +44,7 @@ from .constants import (
     MAX_HTTP_MAX_RETRIES,
 )
 from .retry_transport import RetryTransport
+from .tracing import TracedAsyncClient
 
 logger = logging.getLogger(__name__)
 
