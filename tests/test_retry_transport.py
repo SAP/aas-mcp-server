@@ -884,8 +884,8 @@ def test_env_proxy_mounts_take_priority_over_retry_transport():
         "inf",
         "-inf",
         "nan",
-        "1e999",  # overflows to inf
-        "-1",
+        "1e999",  # scientific notation: isdecimal()=False → HTTP-date branch → None
+        "-1",  # isdecimal()=False (leading minus) → HTTP-date branch → None
         "",
         "not-a-date",
     ],
@@ -894,6 +894,40 @@ def test_parse_retry_after_malformed_returns_none(header):
     """Malformed and unicode-digit headers must return None, never raise."""
     result = _parse_retry_after(header)
     assert result is None
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "٥",  # U+0665: Arabic-Indic digit 5, isdecimal()=True but not ASCII
+        "५",  # U+096B: Devanagari digit 5, isdecimal()=True but not ASCII
+    ],
+)
+def test_parse_retry_after_non_ascii_decimal_returns_none(header):
+    """Non-ASCII decimal digits (isdecimal()=True but isascii()=False) must return None.
+
+    str.isdecimal() alone accepts Arabic-Indic, Devanagari, and other Unicode
+    decimal digit families.  These are not valid RFC 7231 Retry-After seconds
+    values and must be rejected by the ASCII guard.
+    """
+    result = _parse_retry_after(header)
+    assert result is None
+
+
+def test_parse_retry_after_oversized_decimal_returns_inf():
+    """A syntactically valid but enormous decimal ('9'*400) overflows float() to inf.
+
+    _parse_retry_after must return math.inf (not None) for such values so the
+    caller can apply its _RETRY_AFTER_MAX_WAIT / budget guard and *skip* the
+    retry instead of falling back to exponential backoff.  Returning None would
+    treat an enormous Retry-After as 'malformed' and start a retry sooner than
+    the server requested.
+    """
+    import math
+
+    result = _parse_retry_after("9" * 400)
+    assert result is not None
+    assert math.isinf(result)
 
 
 def test_parse_retry_after_ascii_zero_accepted():
@@ -927,6 +961,25 @@ async def test_malformed_retry_after_falls_back_to_backoff_and_closes_response()
     mock_aclose.assert_called_once()
 
 
+@pytest.mark.asyncio
+async def test_oversized_retry_after_skips_retry_and_returns_original_response():
+    """An oversized valid Retry-After ('9'*400 → inf) skips the retry entirely.
+
+    The parser returns math.inf, which exceeds _RETRY_AFTER_MAX_WAIT.
+    _retry_after_delay must return a negative sentinel so handle_async_request
+    returns the original 503 without any retry attempt or backoff sleep.
+    """
+    r503 = httpx2.Response(503, headers={"retry-after": "9" * 400})
+    transport, backend = _transport([r503, httpx2.Response(200)], budget=120.0)
+
+    with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
+        resp = await transport.handle_async_request(_request())
+
+    assert resp.status_code == 503
+    assert backend.call_count == 1
+    mock_sleep.assert_not_called()
+
+
 # ---------------------------------------------------------------------------
 # FINDING-02 regressions — RetryTransport constructor validation
 # ---------------------------------------------------------------------------
@@ -954,3 +1007,30 @@ def test_zero_budget_still_accepted():
     """budget=0.0 must remain valid — it immediately exhausts the budget so no retries start."""
     t = RetryTransport(httpx2.AsyncHTTPTransport(), max_retries=2, budget=0.0)
     assert t._budget == 0.0
+
+
+# ---------------------------------------------------------------------------
+# FINDING-03 regressions — non-finite budget validation
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "bad_budget",
+    [
+        float("inf"),
+        float("-inf"),
+        float("nan"),
+        -1.0,
+    ],
+)
+def test_non_finite_or_negative_budget_raises(bad_budget):
+    """NaN and infinite budgets must raise ValueError at construction time."""
+    with pytest.raises(ValueError, match="budget"):
+        RetryTransport(httpx2.AsyncHTTPTransport(), max_retries=2, budget=bad_budget)
+
+
+@pytest.mark.parametrize("ok_budget", [0.0, 1.0, 30.0, 1e6])
+def test_finite_non_negative_budget_accepted(ok_budget):
+    """Finite non-negative budgets (including 0.0) must be accepted."""
+    t = RetryTransport(httpx2.AsyncHTTPTransport(), max_retries=2, budget=ok_budget)
+    assert t._budget == ok_budget

@@ -54,8 +54,10 @@ class RetryTransport(httpx2.AsyncBaseTransport):
     ) -> None:
         if max_retries < 0:
             raise ValueError(f"max_retries must be >= 0, got {max_retries!r}")
-        if budget < 0:
-            raise ValueError(f"budget must be >= 0, got {budget!r}")
+        if not math.isfinite(budget) or budget < 0:
+            raise ValueError(
+                f"budget must be a finite non-negative number, got {budget!r}"
+            )
         self._transport = transport
         self._max_retries = max_retries
         self._budget = budget
@@ -163,21 +165,32 @@ class RetryTransport(httpx2.AsyncBaseTransport):
 def _parse_retry_after(value: str) -> float | None:
     """Parse Retry-After as integer seconds or HTTP-date. Returns None on failure.
 
-    Uses ``str.isdecimal()`` rather than ``str.isdigit()`` so that Unicode
-    superscripts and other non-ASCII digit-like characters (for which
-    ``isdigit()`` returns True but ``float()`` raises ``ValueError``) are
-    rejected and fall through to the HTTP-date branch rather than causing an
-    uncaught exception.  Extremely large and non-finite values are treated as
-    parse failures so the caller falls back to exponential backoff.
+    Uses ``stripped.isascii() and stripped.isdecimal()`` rather than
+    ``str.isdigit()`` or ``str.isdecimal()`` alone.  ``str.isdecimal()``
+    accepts non-ASCII decimal characters such as Arabic-Indic digits
+    (e.g. ``'٥'.isdecimal() is True``), which ``float()`` may convert to a
+    numeric value that is not what the HTTP header author intended in the
+    context of RFC 7231.  Requiring ASCII ensures only base-10 ASCII digit
+    strings (U+0030–U+0039) are treated as integer seconds.
+
+    Oversized values whose ASCII decimal representation overflows
+    ``float()`` to infinity are returned as ``math.inf`` so the caller can
+    apply its ``_RETRY_AFTER_MAX_WAIT`` / budget guard and *skip* the retry
+    rather than falling back to exponential backoff.  Returning ``None``
+    (malformed) would incorrectly use backoff instead of honouring the
+    server's intent to defer the client for a very long time.
     """
     stripped = value.strip()
-    if stripped.isdecimal():
+    if stripped.isascii() and stripped.isdecimal():
         try:
             seconds = float(stripped)
         except (ValueError, OverflowError):
+            # Should not happen for ASCII decimal strings, but guard anyway.
             return None
-        if not math.isfinite(seconds):
+        if math.isnan(seconds):
             return None
+        # Return math.inf for overflows — caller will skip the retry via the
+        # _RETRY_AFTER_MAX_WAIT / budget check, not fall back to backoff.
         return seconds
     try:
         dt = email.utils.parsedate_to_datetime(stripped)
