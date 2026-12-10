@@ -41,15 +41,16 @@ class RetryTransport(httpx2.AsyncBaseTransport):
     silently truncated.
 
     Connection pool semantics: before entering backoff sleep, the intermediate
-    503/502/504 response stream is closed (``aclose()``) so the underlying
+    503/502/504 response body is fully read (``aread()``) so the underlying
     connection is returned to the pool immediately.  This prevents PoolTimeout
-    when other coroutines need the same connection during backoff.  The closed
-    intermediate response retains its status code and headers; its body is not
-    buffered.  If the deadline expires after the stream is closed (either during
-    drain or during sleep), the closed intermediate response is returned to the
-    caller — no additional network request is made.  The final response returned
-    to the caller is never closed here; the caller is responsible for reading or
-    closing it.
+    when other coroutines need the same connection during backoff.  After
+    ``aread()``, the response's transport stream is replaced with an in-memory
+    ``ByteStream``; the response remains fully usable (status, headers, and body
+    are all accessible).  If the deadline expires after the body is buffered
+    (either during buffering or during sleep), the buffered intermediate response
+    is returned to the caller — no additional network request is made.  The final
+    response returned to the caller is never read or closed here; the caller is
+    responsible for reading or closing it.
 
     Configuration (via build_async_client / AAS_HTTP_MAX_RETRIES env var):
         max_retries: Maximum number of retry attempts after the first failure.
@@ -120,22 +121,21 @@ class RetryTransport(httpx2.AsyncBaseTransport):
                 attempt + 1,
                 self._max_retries,
             )
-            # Close the stream to release the connection back to the pool BEFORE
-            # sleeping.  This prevents PoolTimeout when other coroutines need the
-            # same connection during the backoff window.  aclose() does not buffer
-            # the body, so large error responses are not read into memory.  The
-            # closed response retains its status code and headers.
-            await response.aclose()
-            # Recheck deadline: closing the stream may itself have taken time, and
-            # we must not start a new retry after the deadline.  Return the already-
-            # closed intermediate response — it still carries status and headers.
+            # Read the response body into memory so the underlying transport
+            # connection is released back to the pool BEFORE sleeping.  This
+            # prevents PoolTimeout when other coroutines need the same connection
+            # during the backoff window.  After aread(), response.stream is an
+            # in-memory ByteStream — status, headers, and body remain accessible.
+            await response.aread()
+            # Recheck deadline: buffering the body may itself have taken time, and
+            # we must not start a new retry after the deadline.  Return the buffered
+            # intermediate response — it still carries status, headers, and body.
             if time.monotonic() >= deadline:
                 return response
             await asyncio.sleep(delay)
             # Re-check after sleep: deadline may have expired during the wait.
             if time.monotonic() >= deadline:
                 return response
-
         return response  # pragma: no cover
 
     def _delay(self, attempt: int, deadline: float) -> float:
