@@ -126,6 +126,11 @@ class RetryTransport(httpx2.AsyncBaseTransport):
             # prevents PoolTimeout when other coroutines need the same connection
             # during the backoff window.  After aread(), response.stream is an
             # in-memory ByteStream — status, headers, and body remain accessible.
+            # Buffering risk: aread() allocates memory for the error body.  For
+            # 502/503/504 error responses this is bounded in practice (a few KB of
+            # JSON).  If aread() is cancelled mid-stream, httpx2's aiter_raw()
+            # finally-block calls aclose() on the underlying stream, releasing the
+            # connection cleanly regardless of the cancellation.
             await response.aread()
             # Recheck deadline: buffering the body may itself have taken time, and
             # we must not start a new retry after the deadline.  Return the buffered

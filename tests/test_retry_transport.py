@@ -299,7 +299,7 @@ async def test_deadline_stops_exception_retry_after_sleep():
 
 
 @pytest.mark.asyncio
-async def test_deadline_stops_status_retry_after_sleep_returns_closed_response():
+async def test_deadline_stops_status_retry_after_sleep_returns_buffered_response():
     """Deadline expiring during backoff sleep returns the buffered 503, no new request.
 
     The intermediate 503 is read (aread) before sleeping.  After the deadline
@@ -392,12 +392,12 @@ async def test_budget_exhausted_stops_on_status():
 
 
 # ---------------------------------------------------------------------------
-# Response cleanup — discarded responses must be closed before retry
+# Response cleanup — discarded responses must be read (aread) before retry
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_discarded_response_is_closed_before_retry():
+async def test_discarded_response_is_read_before_retry():
     """A 503 response that triggers a retry must have aread() called (buffers body, releases connection)."""
     discarded = httpx2.Response(503)
     final = httpx2.Response(200)
@@ -446,7 +446,7 @@ async def test_exhausted_final_503_not_closed():
 
 
 @pytest.mark.asyncio
-async def test_multiple_discarded_responses_all_closed():
+async def test_multiple_discarded_responses_all_read():
     """Each intermediate 503/502 is read (aread) exactly once before the next attempt."""
     r1 = httpx2.Response(503)
     r2 = httpx2.Response(502)
@@ -551,7 +551,7 @@ async def test_connection_released_during_backoff_allows_concurrent_requests():
 
 
 @pytest.mark.asyncio
-async def test_deadline_expiry_during_aclose_returns_closed_response():
+async def test_deadline_expiry_during_aread_returns_buffered_response():
     """If the deadline expires after aread(), the buffered response is returned without a new request."""
     t0 = 1000.0
     budget = 30.0
@@ -635,6 +635,142 @@ async def test_deadline_expiry_returns_readable_response_with_real_stream():
     # The body must be fully readable — no StreamClosed, no ResponseNotRead.
     # This would raise if aclose() had been used instead of aread().
     assert resp.content == body
+
+
+@pytest.mark.asyncio
+async def test_deadline_expiry_returns_readable_response_via_async_client():
+    """Integration regression: httpx2.AsyncClient + RetryTransport + ASGITransport streaming response.
+
+    This is the test requested by the reviewer.  It exercises the full client
+    stack with a real streaming response (ASGITransport, non-pre-buffered) rather
+    than the mock-based path, confirms that body, status, and headers survive
+    deadline expiry, and proves exactly one backend request is made.
+
+    Why this would fail against the old aclose()-based implementation
+    ------------------------------------------------------------------
+    With aclose(), the stream is marked closed but _content is never populated.
+    client.send(stream=True) returns the response without buffering.  When the
+    deadline expires RetryTransport returns the closed response.  Accessing
+    resp.content would then raise httpx2.ResponseNotRead because _content is
+    absent — ASGITransport responses are not pre-buffered (unlike bare
+    httpx2.Response() constructor which calls self.read() immediately).
+    With aread(), _content is populated before the deadline check, so the
+    response is fully usable regardless of deadline expiry.
+    """
+    body = b'{"error": "service unavailable", "code": 503}'
+    custom_header = "x-request-id"
+    custom_header_value = "req-integration-test-42"
+    request_count = 0
+
+    async def _asgi_app(scope, receive, send):
+        nonlocal request_count
+        request_count += 1
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 503,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (custom_header.encode(), custom_header_value.encode()),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body, "more_body": False})
+
+    # Build the full client stack: ASGITransport → RetryTransport → AsyncClient.
+    # Using transport= (not post-wrap) is correct here — this is a test-only client.
+    t0 = 1000.0
+    budget = 30.0
+    # Deadline expires during sleep (after aread succeeds).
+    # Sequence: deadline_init → _retry_after_delay budget check → post-aread check (OK)
+    #           → post-sleep check (expired → return buffered response).
+    monotonic_values = iter([t0, t0 + 1.0, t0 + 1.5, t0 + 31.0])
+
+    asgi_transport = httpx2.ASGITransport(app=_asgi_app)
+    retry_transport = RetryTransport(asgi_transport, max_retries=3, budget=budget)
+
+    async with httpx2.AsyncClient(
+        transport=retry_transport, base_url="http://test"
+    ) as client:
+        req = client.build_request("GET", "/health")
+        with patch(
+            "aas_mcp_server.retry_transport.time.monotonic",
+            side_effect=monotonic_values,
+        ):
+            with patch("asyncio.sleep", new_callable=AsyncMock):
+                # stream=True: response body is NOT pre-buffered by the client.
+                # This reproduces the real-transport path where _content is absent
+                # until aread() is called — the scenario that caused StreamClosed.
+                resp = await client.send(req, stream=True)
+
+    # Exactly one backend request — deadline expiry stopped the retry.
+    assert request_count == 1
+
+    # HTTP status preserved.
+    assert resp.status_code == 503
+
+    # Headers preserved.
+    assert resp.headers[custom_header] == custom_header_value
+
+    # Body fully readable — no StreamClosed, no ResponseNotRead, no StreamConsumed.
+    # With the old aclose()-based code this line would raise ResponseNotRead.
+    assert resp.content == body
+
+
+@pytest.mark.asyncio
+async def test_aread_cancellation_releases_connection():
+    """If aread() is cancelled mid-stream, httpx2 releases the connection cleanly.
+
+    httpx2.Response.aiter_raw() wraps iteration in a try/finally that always
+    calls aclose() on the underlying stream — even on CancelledError.  This
+    ensures the transport connection is returned to the pool rather than leaked.
+
+    This test verifies that RetryTransport's use of aread() does not introduce
+    a connection-leak risk on cancellation.  The CancelledError propagates to
+    the caller (not swallowed), and the stream is marked closed.
+    """
+    body_sent = False
+
+    class _SlowStream(httpx2.AsyncByteStream):
+        """Stream that raises CancelledError after the first chunk."""
+
+        async def __aiter__(self):
+            nonlocal body_sent
+            yield b'{"partial":'
+            body_sent = True
+            raise asyncio.CancelledError("simulated mid-stream cancellation")
+
+        async def aclose(self) -> None:
+            pass
+
+    # Build a response backed by the slow stream (not pre-buffered).
+    r503 = httpx2.Response(
+        503,
+        headers={"content-type": "application/json"},
+        stream=_SlowStream(),
+    )
+    # Track whether the underlying stream's aclose is eventually called.
+    stream_closed = False
+    original_stream = r503.stream
+    _orig_aclose = original_stream.aclose
+
+    async def _tracking_aclose():
+        nonlocal stream_closed
+        stream_closed = True
+        await _orig_aclose()
+
+    original_stream.aclose = _tracking_aclose
+
+    transport, backend = _transport([r503, httpx2.Response(200)], max_retries=3)
+
+    with patch("asyncio.sleep", new_callable=AsyncMock):
+        with pytest.raises(asyncio.CancelledError):
+            await transport.handle_async_request(_request())
+
+    # CancelledError propagated — no request was retried after the cancellation.
+    assert backend.call_count == 1
+    # httpx2's aiter_raw() finally-block called aclose() on the stream.
+    assert stream_closed, "stream.aclose() must be called on CancelledError to release the connection"
 
 
 # ---------------------------------------------------------------------------
