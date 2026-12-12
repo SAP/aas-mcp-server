@@ -1,6 +1,6 @@
 # Pin the base image to a specific digest for supply chain integrity
 # Update this digest when intentionally upgrading the base image.
-FROM python:3.14-slim@sha256:22eafb370920ad8b429e0aec3fff433e0669968519f5d60469d83729c138b28b
+FROM python:3.14-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e
 
 WORKDIR /app
 
