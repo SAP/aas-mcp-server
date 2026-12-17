@@ -698,6 +698,10 @@ class TestTokenExchangeShutdownLifecycle:
         import httpx2
 
         mock_http_client = AsyncMock(spec=httpx2.AsyncClient)
+        # build_async_client wraps client._transport and iterates client._mounts;
+        # configure these so the post-wrap step succeeds on the mock.
+        mock_http_client._transport = MagicMock(spec=httpx2.AsyncBaseTransport)
+        mock_http_client._mounts = {}
 
         valid_spec = {
             "openapi": "3.0.0",
@@ -760,6 +764,10 @@ class TestClientCredentialsShutdownLifecycle:
         import httpx2
 
         mock_http_client = AsyncMock(spec=httpx2.AsyncClient)
+        # build_async_client wraps client._transport and iterates client._mounts;
+        # configure these so the post-wrap step succeeds on the mock.
+        mock_http_client._transport = MagicMock(spec=httpx2.AsyncBaseTransport)
+        mock_http_client._mounts = {}
 
         valid_spec = {
             "openapi": "3.0.0",
