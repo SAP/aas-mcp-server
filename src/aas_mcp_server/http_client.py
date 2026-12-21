@@ -30,17 +30,23 @@ from urllib.parse import urlparse
 import httpx2
 from fastmcp.server.dependencies import get_http_headers
 
-from .tracing import TracedAsyncClient
 from .backend_auth import BackendTokenProvider, ForwardStrategy
 from .constants import (
+    DEFAULT_HTTP_MAX_RETRIES,
+    DEFAULT_HTTP_RETRY_BUDGET_SECONDS,
     DEFAULT_HTTP_TIMEOUT,
     ENV_AAS_FORWARD_HEADERS,
     ENV_AAS_HTTP_HEADERS,
+    ENV_AAS_HTTP_MAX_RETRIES,
+    ENV_AAS_HTTP_RETRY_BUDGET_SECONDS,
     ENV_AAS_HTTP_TIMEOUT,
     FASTMCP_EXCLUDED_HEADERS,
     FORWARDED_HEADER_DENYLIST,
     FORWARDED_HEADER_PROXY_PREFIX,
+    MAX_HTTP_MAX_RETRIES,
 )
+from .retry_transport import RetryTransport
+from .tracing import TracedAsyncClient
 
 logger = logging.getLogger(__name__)
 
@@ -321,8 +327,15 @@ def build_async_client(
         Configured httpx2.AsyncClient instance
 
     Raises:
-        ValueError: If base_url, AAS_HTTP_TIMEOUT, AAS_HTTP_HEADERS, or
-            AAS_FORWARD_HEADERS is invalid.
+        ValueError: If base_url, AAS_HTTP_TIMEOUT, AAS_HTTP_HEADERS,
+            AAS_FORWARD_HEADERS, AAS_HTTP_MAX_RETRIES, or
+            AAS_HTTP_RETRY_BUDGET_SECONDS is invalid.
+
+    Configuration:
+        AAS_HTTP_RETRY_BUDGET_SECONDS: Maximum wall-clock seconds from the first
+            attempt before no new retry may start.  Defaults to
+            DEFAULT_HTTP_RETRY_BUDGET_SECONDS (30 s).  Set to 0 to prevent any
+            retry from starting (the first attempt's response is always returned).
     """
     validate_backend_url(base_url)
 
@@ -343,8 +356,54 @@ def build_async_client(
     headers = {**_configured_headers(), HEADER_ACCEPT: CONTENT_TYPE_JSON}
     forward_headers = _configured_forward_headers()
 
+    _raw_retries = os.getenv(ENV_AAS_HTTP_MAX_RETRIES, str(DEFAULT_HTTP_MAX_RETRIES))
+    try:
+        max_retries = int(_raw_retries)
+    except ValueError:
+        raise ValueError(
+            f"Invalid value for AAS_HTTP_MAX_RETRIES: {_raw_retries!r} is not an integer. "
+            f"Use 0 to disable retries (default: {DEFAULT_HTTP_MAX_RETRIES})."
+        )
+    if max_retries < 0:
+        raise ValueError(
+            f"Invalid value for AAS_HTTP_MAX_RETRIES: {max_retries!r} must be >= 0."
+        )
+    if max_retries > MAX_HTTP_MAX_RETRIES:
+        raise ValueError(
+            f"Invalid value for AAS_HTTP_MAX_RETRIES: {max_retries!r} exceeds the maximum of {MAX_HTTP_MAX_RETRIES}."
+        )
+
+    _raw_budget = os.getenv(
+        ENV_AAS_HTTP_RETRY_BUDGET_SECONDS, str(DEFAULT_HTTP_RETRY_BUDGET_SECONDS)
+    )
+    try:
+        retry_budget = float(_raw_budget)
+    except ValueError:
+        raise ValueError(
+            f"Invalid value for AAS_HTTP_RETRY_BUDGET_SECONDS: {_raw_budget!r} is not a number. "
+            f"Provide a finite non-negative number in seconds "
+            f"(default: {DEFAULT_HTTP_RETRY_BUDGET_SECONDS})."
+        )
+    if not math.isfinite(retry_budget) or retry_budget < 0:
+        raise ValueError(
+            f"Invalid value for AAS_HTTP_RETRY_BUDGET_SECONDS: {retry_budget!r} is not allowed. "
+            f"Value must be a finite non-negative number in seconds "
+            f"(default: {DEFAULT_HTTP_RETRY_BUDGET_SECONDS})."
+        )
+
     client_class = TracedAsyncClient if traced else httpx2.AsyncClient
-    return client_class(
+    # Build the client with trust_env=True (default) so httpx2 resolves
+    # HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY from the environment.
+    # After construction, every transport in _transport and _mounts is wrapped in
+    # RetryTransport so retry behavior applies consistently to direct requests,
+    # proxied requests, and NO_PROXY requests alike.
+    # - Direct requests: use _transport (wrapped).
+    # - Proxied requests (HTTP_PROXY / HTTPS_PROXY): use the matching proxy mount (wrapped).
+    # - NO_PROXY requests: httpx2 stores a None entry in _mounts; _transport_for_url
+    #   returns _transport for those — which is already wrapped.
+    # Using transport= instead of this post-wrap approach would set
+    # allow_env_proxies=False and silently ignore proxy env vars.
+    client = client_class(
         base_url=base_url,
         headers=headers,
         auth=BearerTokenAuth(
@@ -353,6 +412,19 @@ def build_async_client(
         timeout=timeout,
         follow_redirects=False,  # Never follow redirects to prevent open-redirect SSRF
     )
+    # Wrap every underlying transport in RetryTransport.
+    client._transport = RetryTransport(
+        client._transport,
+        max_retries=max_retries,
+        budget=retry_budget,
+    )
+    client._mounts = {
+        pattern: RetryTransport(transport, max_retries=max_retries, budget=retry_budget)
+        if transport is not None
+        else None
+        for pattern, transport in client._mounts.items()
+    }
+    return client
 
 
 def build_probe_client(

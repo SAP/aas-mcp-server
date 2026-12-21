@@ -3620,11 +3620,16 @@ class TestParseExpiresIn:
 
     # Boundary: exactly at the cap is accepted
     def test_exactly_at_max_is_accepted(self):
-        assert _parse_expires_in(MAX_TOKEN_LIFETIME_SECONDS) == MAX_TOKEN_LIFETIME_SECONDS
+        assert (
+            _parse_expires_in(MAX_TOKEN_LIFETIME_SECONDS) == MAX_TOKEN_LIFETIME_SECONDS
+        )
 
     # Boundary: one above the cap is rejected
     def test_one_above_max_returns_default(self):
-        assert _parse_expires_in(MAX_TOKEN_LIFETIME_SECONDS + 1) == DEFAULT_TOKEN_LIFETIME_SECONDS
+        assert (
+            _parse_expires_in(MAX_TOKEN_LIFETIME_SECONDS + 1)
+            == DEFAULT_TOKEN_LIFETIME_SECONDS
+        )
 
 
 class TestExpiresInBoolStrategyIntegration:
@@ -3670,7 +3675,9 @@ class TestExpiresInBoolStrategyIntegration:
 
         assert result == "tok"
         entry = next(iter(strategy._cache._entries.values()))
-        assert entry.expires_at > _time.monotonic() + DEFAULT_TOKEN_LIFETIME_SECONDS - 60
+        assert (
+            entry.expires_at > _time.monotonic() + DEFAULT_TOKEN_LIFETIME_SECONDS - 60
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("bool_val", [True, False])
@@ -3703,7 +3710,9 @@ class TestExpiresInBoolStrategyIntegration:
 
         assert result == "tok"
         entry = next(iter(strategy._cache._entries.values()))
-        assert entry.expires_at > _time.monotonic() + DEFAULT_TOKEN_LIFETIME_SECONDS - 60
+        assert (
+            entry.expires_at > _time.monotonic() + DEFAULT_TOKEN_LIFETIME_SECONDS - 60
+        )
 
 
 class TestExpiresInLargeValueStrategyIntegration:
@@ -3755,7 +3764,9 @@ class TestExpiresInLargeValueStrategyIntegration:
         assert result == "tok"
         entry = next(iter(strategy._cache._entries.values()))
         # Must use DEFAULT_TOKEN_LIFETIME_SECONDS (not the oversized value).
-        assert entry.expires_at > _time.monotonic() + DEFAULT_TOKEN_LIFETIME_SECONDS - 60
+        assert (
+            entry.expires_at > _time.monotonic() + DEFAULT_TOKEN_LIFETIME_SECONDS - 60
+        )
         # Must NOT be near-permanently cached (expires_at ≫ DEFAULT + MAX).
         assert entry.expires_at < _time.monotonic() + MAX_TOKEN_LIFETIME_SECONDS + 60
 
@@ -3790,5 +3801,7 @@ class TestExpiresInLargeValueStrategyIntegration:
 
         assert result == "tok"
         entry = next(iter(strategy._cache._entries.values()))
-        assert entry.expires_at > _time.monotonic() + DEFAULT_TOKEN_LIFETIME_SECONDS - 60
+        assert (
+            entry.expires_at > _time.monotonic() + DEFAULT_TOKEN_LIFETIME_SECONDS - 60
+        )
         assert entry.expires_at < _time.monotonic() + MAX_TOKEN_LIFETIME_SECONDS + 60
