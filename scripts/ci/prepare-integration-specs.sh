@@ -25,8 +25,8 @@
 set -euo pipefail
 
 # Renovate matches these two lines as one block: keep them adjacent and in this order.
-TAG="v3.2.0"
-COMMIT="f136ba1465e4c6b5b25444e0609d4de8f7429044"
+TAG="v3.2.1"
+COMMIT="4d460180f401fb1f6d2d14e353a1a1e09c6d648d"
 REDOCLY="@redocly/cli@1.25.0"
 REPO_URL="https://github.com/admin-shell-io/aas-specs-api"
 
